@@ -1,13 +1,6 @@
 ﻿"use strict";
 
-const LIKES_STORAGE_KEY = "pixmaxLikedItems";
 const REVIEW_VIDEO_SOUND_KEY = "pixmaxReviewVideoSoundEnabled";
-const WATCHED_VIDEO_STORAGE_KEY = "pixmaxWatchedVideoKeys";
-const KNOWN_VIDEO_STORAGE_KEY = "pixmaxKnownVideoKeys";
-const UNREAD_VIDEO_STORAGE_KEY = "pixmaxUnreadVideoKeys";
-const WATCHED_VIDEO_BASELINE_KEY = "pixmaxWatchedVideoBaselineAt";
-const WATCHED_VIDEO_REVIEW_BASELINE_KEY = "pixmaxWatchedVideoReviewBaselineAt";
-const KNOWN_VIDEO_REVIEW_MODEL_KEY = "pixmaxKnownVideoReviewModelAt";
 const FOCUS_PARAM = "pixmaxClonerFocus";
 const FOCUS_RECT_PARAM = "pixmaxClonerFocusRect";
 const FOCUS_ZOOM_PARAM = "pixmaxClonerFocusZoom";
@@ -20,41 +13,47 @@ const SOCIAL_DATA_NODE_LABEL = "Pixmax Likes Review Data";
 const CANVAS_REVISION_CONFLICT = "Canvas.Revision.Conflict";
 const PAGE_SIZE = 60;
 const REVIEW_STATUSES = {
-  maybe: "Maybe",
-  pick: "Pick",
-  reject: "Reject"
+  maybe: "待定",
+  pick: "入选",
+  reject: "淘汰"
 };
 const MESSAGE = {
   EAGLE_IMPORT_URL: "pixmax-cloner:eagle-import-url"
 };
 const DEFAULT_LIKE_COLOR = "#ff3864";
 const SHARED_OPTIONS_DEFAULTS = {
-  sharedLikesEnabled: false,
+  sharedLikesCanvasUrl: "",
   sharedLikesFileUuid: "",
   sharedLikesOwnerName: "",
-  sharedLikesColor: DEFAULT_LIKE_COLOR
+  sharedLikesColor: DEFAULT_LIKE_COLOR,
+  sharedLikesProjects: [],
+  sharedLikesProjectPreferences: {},
+  sharedLikesActiveProjectId: ""
 };
+
+function getRequestedProjectId() {
+  return new URLSearchParams(location.search).get("project") || "";
+}
 
 const grid = document.querySelector("#likesGrid");
 const count = document.querySelector("#count");
 const ownerFilters = document.querySelector("#ownerFilters");
-const reviewStats = document.querySelector("#reviewStats");
 const searchLikesInput = document.querySelector("#searchLikes");
 const statusFilterButtons = [...document.querySelectorAll("[data-status-filter]")];
-const resolutionFilterButtons = [...document.querySelectorAll("[data-resolution-filter]")];
+const resolutionFilter = document.querySelector("#resolutionFilter");
 const refreshLikesButton = document.querySelector("#refreshLikes");
 const togglePromptsButton = document.querySelector("#togglePrompts");
 const multiSelectButton = document.querySelector("#multiSelect");
 const batchEagleButton = document.querySelector("#batchEagle");
-const exportHtmlButton = document.querySelector("#exportHtml");
-const exportJsonButton = document.querySelector("#exportJson");
-const clearButton = document.querySelector("#clearLikes");
+const reviewProjectSelect = document.querySelector("#reviewProject");
+const reviewCanvasNotice = document.querySelector("#reviewCanvasNotice");
+const reviewCanvasStatus = document.querySelector("#reviewCanvasStatus");
+const createReviewDatabaseButton = document.querySelector("#createReviewDatabase");
 const template = document.querySelector("#likeTemplate");
 let currentItems = [];
 let allSharedItems = [];
 let activeOwnerFilter = "";
 let renderedCount = 0;
-let sharedMode = false;
 let sharedOptions = null;
 let selectedLikeKeys = new Set();
 let promptsVisible = false;
@@ -63,13 +62,14 @@ let activeSearchQuery = "";
 let activeStatusFilter = "all";
 let activeResolutionFilter = "all";
 let activeSourceItems = [];
-let activeRenderOptions = {};
 let reviewVideoSoundEnabled = true;
 let expandedMediaPreview = null;
 let watchedVideoKeys = new Set();
 let knownVideoKeys = new Set();
 let unreadVideoKeys = new Set();
 let resolutionRenderTimer = 0;
+let likesLoad = Promise.resolve();
+let projectWithoutDatabase = null;
 
 init();
 
@@ -80,12 +80,11 @@ function init() {
     syncReviewVideoSoundPreference();
   });
   refreshLikesButton?.addEventListener("click", refreshLikes);
+  reviewProjectSelect?.addEventListener("change", selectReviewProject);
+  createReviewDatabaseButton.addEventListener("click", createReviewDatabase);
   togglePromptsButton.addEventListener("click", togglePrompts);
   multiSelectButton.addEventListener("click", toggleMultiSelect);
   batchEagleButton.addEventListener("click", importSelectedLikesToEagle);
-  exportHtmlButton.addEventListener("click", exportHtml);
-  exportJsonButton.addEventListener("click", exportJson);
-  clearButton.addEventListener("click", clearLikes);
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && expandedMediaPreview) collapseReviewMediaPreview();
   });
@@ -102,28 +101,27 @@ function init() {
       renderFilteredItems();
     });
   }
-  for (const button of resolutionFilterButtons) {
-    button.addEventListener("click", () => {
-      activeResolutionFilter = button.dataset.resolutionFilter || "all";
-      for (const item of resolutionFilterButtons) {
-        item.setAttribute("aria-pressed", String(item === button));
-      }
-      renderFilteredItems();
-    });
-  }
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "local" && changes[LIKES_STORAGE_KEY]) {
-      if (sharedMode) return;
-      const viewport = captureGridViewport();
-      setActiveItems(changes[LIKES_STORAGE_KEY].newValue || []);
-      restoreGridViewport(viewport);
+  ownerFilters.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-owner]");
+    if (!button || button.dataset.owner === activeOwnerFilter) return;
+    activeOwnerFilter = button.dataset.owner;
+    for (const option of ownerFilters.children) {
+      option.setAttribute("aria-pressed", String(option === button));
     }
+    applyOwnerFilter();
+  });
+  resolutionFilter.addEventListener("change", () => {
+    activeResolutionFilter = resolutionFilter.value;
+    renderFilteredItems();
+  });
+  chrome.storage.onChanged.addListener((changes, areaName) => {
     if (
       areaName === "sync" &&
-      (changes.sharedLikesEnabled ||
-        changes.sharedLikesFileUuid ||
+      (changes.sharedLikesFileUuid ||
         changes.sharedLikesOwnerName ||
-        changes.sharedLikesColor)
+        changes.sharedLikesColor ||
+        changes.sharedLikesProjects ||
+        changes.sharedLikesProjectPreferences)
     ) {
       loadLikes();
     }
@@ -131,39 +129,87 @@ function init() {
   loadLikes();
 }
 
-function loadLikes() {
-  return new Promise((resolve) => {
-    chrome.storage.sync.get(SHARED_OPTIONS_DEFAULTS, async (options) => {
-      sharedOptions = getSharedOptions(options);
-      sharedMode = sharedOptions.enabled;
+function loadLikes({ refresh = false } = {}) {
+  likesLoad = likesLoad.then(async () => {
+    try {
+      const [settings, projects] = await Promise.all([
+        chrome.storage.sync.get(SHARED_OPTIONS_DEFAULTS),
+        PixmaxProjectScopes.loadTeamProjects({ refresh })
+      ]);
+      const requestedId = getRequestedProjectId();
+      const workspaceId = new URLSearchParams(location.search).get("workspace") || "";
+      const project = workspaceId
+        ? PixmaxProjectScopes.findProject(projects, workspaceId)
+        : requestedId
+          ? PixmaxProjectScopes.findProject(projects, "", requestedId, settings)
+          : PixmaxProjectScopes.findProject(projects, "", settings.sharedLikesActiveProjectId, settings) || projects[0];
+      renderProjectSelector(projects, project?.id);
+      if (!project && !workspaceId) {
+        throw new Error(requestedId ? "当前 Pixmax 账号无法访问这个团队项目。" : "当前 Pixmax 账号没有可访问的团队项目。");
+      }
 
-      if (sharedMode) {
-        try {
-          const result = await getSharedLikedItems(sharedOptions);
-          allSharedItems = result.allItems;
-          await initializeSharedWatchedVideoBaseline(result);
-          renderOwnerFilters(allSharedItems, sharedOptions.ownerName);
-        } catch (error) {
-          renderError(error.message || String(error));
-        } finally {
-          resolve();
-        }
+      const resolved = await PixmaxProjectScopes.resolveProject(project, settings, { refresh });
+      projectWithoutDatabase = resolved?.canvasMissing ? resolved : null;
+      const notice = projectWithoutDatabase
+        ? `${resolved.canvasIssue}要在「${resolved.name}」创建吗？`
+        : resolved?.canvasIssue || (resolved?.ownerName ? "" : "在 PixmaxHub 的「共享成员」设置用户名后，即可收藏和评审。");
+      reviewProjectSelect.title = resolved?.canvasIssue || resolved?.canvasName || "";
+      reviewCanvasStatus.textContent = notice;
+      reviewCanvasNotice.hidden = !notice;
+      createReviewDatabaseButton.hidden = !projectWithoutDatabase;
+      sharedOptions = resolved?.fileUuid ? getSharedOptions(resolved) : null;
+      if (!sharedOptions) {
+        renderError(resolved ? "项目数据库连接后会显示团队收藏。" : "当前画布不属于可访问的 Pixmax 团队项目。");
         return;
       }
 
-      chrome.storage.local.get({ [LIKES_STORAGE_KEY]: [] }, async (result) => {
-        allSharedItems = [];
-        renderOwnerFilters([]);
-        const items = Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : [];
-        if (await enrichItemsWithOriginalAssetInfo(items)) {
-          setLocalLikedItems(items).catch(() => {});
-        }
-        await initializeLocalWatchedVideoBaseline(items);
-        setActiveItems(items);
-        resolve();
-      });
-    });
+      const result = await getSharedLikedItems(sharedOptions);
+      allSharedItems = result.allItems.filter(isPixmaxReviewItem);
+      if (sharedOptions.ownerName) await initializeSharedWatchedVideoBaseline(result);
+      renderOwnerFilter(sharedOptions.ownerName);
+    } catch (error) {
+      reviewCanvasNotice.hidden = true;
+      projectWithoutDatabase = null;
+      renderError(error.message || String(error));
+    }
   });
+  return likesLoad;
+}
+
+async function createReviewDatabase() {
+  const project = projectWithoutDatabase;
+  if (!project || createReviewDatabaseButton.disabled) return;
+  createReviewDatabaseButton.disabled = true;
+  reviewCanvasStatus.textContent = `正在为「${project.name}」创建项目数据库…`;
+  try {
+    const settings = await chrome.storage.sync.get(SHARED_OPTIONS_DEFAULTS);
+    await PixmaxProjectScopes.createProjectDatabase(project, settings);
+    await loadLikes();
+  } catch (error) {
+    reviewCanvasStatus.textContent = error.message || String(error);
+  } finally {
+    createReviewDatabaseButton.disabled = false;
+  }
+}
+
+function renderProjectSelector(projects = [], selectedId = "") {
+  if (!reviewProjectSelect) return;
+  reviewProjectSelect.textContent = "";
+  for (const project of projects) {
+    const option = new Option(project.name, project.id);
+    reviewProjectSelect.append(option);
+  }
+  reviewProjectSelect.value = selectedId;
+  reviewProjectSelect.disabled = !projects.length;
+}
+
+function selectReviewProject() {
+  const projectId = reviewProjectSelect?.value || "";
+  if (!projectId) return;
+  const url = new URL(location.href);
+  url.searchParams.delete("workspace");
+  url.searchParams.set("project", projectId);
+  location.assign(url.href);
 }
 
 async function refreshLikes() {
@@ -171,7 +217,7 @@ async function refreshLikes() {
   refreshLikesButton.disabled = true;
   refreshLikesButton.textContent = "刷新中...";
   try {
-    await loadLikes();
+    await loadLikes({ refresh: true });
     refreshLikesButton.textContent = "已刷新";
   } finally {
     window.setTimeout(() => {
@@ -181,76 +227,59 @@ async function refreshLikes() {
   }
 }
 
-function renderOwnerFilters(items, preferredOwner = "") {
-  ownerFilters.textContent = "";
-  ownerFilters.classList.toggle("active", sharedMode);
-  if (!sharedMode) return;
-
-  const counts = new Map();
-  const colors = new Map();
-  for (const item of items) {
-    const owner = item.likedBy || "Unknown";
-    counts.set(owner, (counts.get(owner) || 0) + 1);
-    if (!colors.has(owner)) colors.set(owner, normalizeColor(item.likedByColor));
+function renderOwnerFilter(preferredOwner = "") {
+  const members = new Map();
+  for (const item of allSharedItems) {
+    const name = getItemOwner(item);
+    const member = members.get(name) || { count: 0, color: normalizeColor(item.likedByColor) };
+    member.count += 1;
+    members.set(name, member);
   }
-
-  const owners = [...counts.keys()].sort((first, second) => {
+  const names = [...members.keys()].sort((first, second) => {
     if (first === preferredOwner) return -1;
     if (second === preferredOwner) return 1;
     return first.localeCompare(second);
   });
-
-  if (!owners.length) {
-    activeOwnerFilter = preferredOwner || "";
-    setActiveItems([], {
-      ownerName: activeOwnerFilter,
-      shared: true
-    });
-    return;
-  }
-
-  const nextActiveOwner = owners.includes(activeOwnerFilter)
-    ? activeOwnerFilter
-    : owners.includes(preferredOwner)
-      ? preferredOwner
-      : owners[0];
-  activeOwnerFilter = nextActiveOwner;
-
-  for (const owner of owners) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = `${owner} (${counts.get(owner)})`;
-    button.dataset.ownerColor = normalizeColor(colors.get(owner));
-    button.style.setProperty("--owner-color", normalizeColor(colors.get(owner)));
-    button.setAttribute("aria-pressed", owner === activeOwnerFilter ? "true" : "false");
-    button.addEventListener("click", () => {
-      activeOwnerFilter = owner;
-      renderOwnerFilters(allSharedItems, preferredOwner);
-    });
-    ownerFilters.append(button);
-  }
-
-  setActiveItems(
-    items.filter((item) => (item.likedBy || "Unknown") === activeOwnerFilter),
-    {
-      ownerName: activeOwnerFilter,
-      shared: true,
-      totalSharedCount: items.length
-    }
+  if (!members.has(activeOwnerFilter)) activeOwnerFilter = "";
+  ownerFilters.replaceChildren(
+    createOwnerFilterButton("", allSharedItems.length),
+    ...names.map((name) => {
+      const { count, color } = members.get(name);
+      return createOwnerFilterButton(name, count, color);
+    })
   );
+  ownerFilters.hidden = !names.length;
+  applyOwnerFilter();
 }
 
-function setActiveItems(items, options = {}) {
-  activeSourceItems = Array.isArray(items) ? items : [];
-  activeRenderOptions = options;
+function createOwnerFilterButton(name, count, color) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.dataset.owner = name;
+  button.setAttribute("aria-pressed", String(name === activeOwnerFilter));
+  button.textContent = name || "全部成员";
+  if (color) button.style.setProperty("--owner-color", color);
+  const number = document.createElement("span");
+  number.className = "filter-count";
+  number.textContent = count.toLocaleString("zh-CN");
+  button.append(number);
+  return button;
+}
+
+function getItemOwner(item) {
+  return item.likedBy || "未知成员";
+}
+
+function applyOwnerFilter() {
+  activeSourceItems = activeOwnerFilter
+    ? allSharedItems.filter((item) => getItemOwner(item) === activeOwnerFilter)
+    : allSharedItems;
+  renderStatusCounts(activeSourceItems);
   renderFilteredItems();
 }
 
 function renderFilteredItems() {
-  render(filterItems(activeSourceItems), {
-    ...activeRenderOptions,
-    filteredCount: activeSourceItems.length
-  });
+  render(filterItems(activeSourceItems));
 }
 
 function captureGridViewport() {
@@ -261,6 +290,8 @@ function captureGridViewport() {
   });
 
   return {
+    renderedCount,
+    openDetailsKey: grid.querySelector(".card-tools[open]")?.closest(".card")?.dataset.likeKey,
     anchorKey: anchor?.dataset.likeKey || "",
     anchorTop: anchor?.getBoundingClientRect().top || 0,
     scrollY: window.scrollY
@@ -269,6 +300,15 @@ function captureGridViewport() {
 
 function restoreGridViewport(viewport) {
   if (!viewport) return;
+
+  const targetRenderedCount = Math.min(viewport.renderedCount, currentItems.length);
+  while (renderedCount < targetRenderedCount) appendNextItems();
+  if (viewport.openDetailsKey) {
+    const details = [...grid.querySelectorAll(".card")].find((card) =>
+      card.dataset.likeKey === viewport.openDetailsKey
+    )?.querySelector(".card-tools");
+    if (details) details.open = true;
+  }
 
   const restore = () => {
     const anchor = viewport.anchorKey
@@ -313,11 +353,8 @@ function matchesSearch(item) {
     item.pixmaxAssetName,
     item.pixmaxCanvasUrl,
     getItemDownloadCode(item),
-    ...(Array.isArray(item.referenceImages)
-      ? item.referenceImages.flatMap((image) => [image?.name, image?.url])
-      : []),
     ...(Array.isArray(item.promptContent)
-      ? item.promptContent.flatMap((segment) => [segment?.text, segment?.name])
+      ? item.promptContent.filter((segment) => segment?.type === "text").map((segment) => segment.text)
       : []),
     ...(Array.isArray(item.reviewTags) ? item.reviewTags : []),
     ...(Array.isArray(item.socialComments) ? item.socialComments.map((comment) => comment.text) : [])
@@ -329,7 +366,7 @@ function matchesSearch(item) {
 
 function matchesStatus(item) {
   if (activeStatusFilter === "all") return true;
-  if (activeStatusFilter === "unreviewed") return !item.reviewStatus;
+  if (activeStatusFilter === "unreviewed") return !hasReviewStatus(item.reviewStatus);
   return item.reviewStatus === activeStatusFilter;
 }
 
@@ -393,41 +430,26 @@ function scheduleResolutionRender() {
   if (activeResolutionFilter === "all" || resolutionRenderTimer) return;
   resolutionRenderTimer = window.setTimeout(() => {
     resolutionRenderTimer = 0;
+    const viewport = captureGridViewport();
     renderFilteredItems();
+    restoreGridViewport(viewport);
   }, 120);
 }
 
-function render(items, options = {}) {
+function render(items) {
+  collapseReviewMediaPreview();
   currentItems = items;
-  selectedLikeKeys = new Set([...selectedLikeKeys].filter((key) => items.some((item) => getLikeKey(item) === key)));
+  selectedLikeKeys = new Set([...selectedLikeKeys].filter((key) => items.some((item) => getSocialTargetId(item) === key)));
   renderedCount = 0;
   grid.textContent = "";
-  if (options.shared && options.ownerName) {
-    const suffix = options.filteredCount && options.filteredCount !== items.length
-      ? ` / ${options.filteredCount}`
-      : "";
-    count.textContent = `${options.ownerName}: ${items.length}${suffix} review items`;
-  } else {
-    const suffix = options.filteredCount && options.filteredCount !== items.length
-      ? ` / ${options.filteredCount}`
-      : "";
-    count.textContent = `${items.length}${suffix} ${options.shared ? "shared" : "local"} likes`;
-  }
-  renderReviewStats(options.shared ? activeSourceItems : items);
-  exportHtmlButton.disabled = items.length === 0;
-  exportJsonButton.disabled = items.length === 0;
-  clearButton.disabled = items.length === 0;
-  clearButton.textContent = options.shared ? "Clear Mine" : "Clear All";
+  count.textContent = `${items.length.toLocaleString("zh-CN")} 条收藏`;
   updateSelectionActions();
 
   if (!items.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
-    empty.textContent = options.shared
-      ? options.ownerName
-        ? "No items match the current review filters."
-        : "No shared likes yet. Configure a shared canvas, then click Like in Pixmax."
-      : "No local likes yet. Select a Pixmax result and click Like in its toolbar.";    grid.append(empty);
+    empty.textContent = allSharedItems.length ? "没有符合当前筛选条件的收藏。" : "当前项目还没有收藏。";
+    grid.append(empty);
     return;
   }
 
@@ -450,64 +472,37 @@ function appendNextItems() {
     wrapper.className = "load-more";
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = `Load ${Math.min(PAGE_SIZE, currentItems.length - renderedCount)} more`;
+    button.textContent = `加载更多 · ${Math.min(PAGE_SIZE, currentItems.length - renderedCount)} 条`;
     button.addEventListener("click", appendNextItems);
     wrapper.append(button);
     grid.append(wrapper);
   }
 }
 
-function renderReviewStats(items) {
-  if (!reviewStats) return;
-  reviewStats.textContent = "";
-  reviewStats.classList.toggle("active", sharedMode || Boolean(items.length));
-  if (!items.length) return;
-
-  const stats = {
-    all: items.length,
-    pick: 0,
-    maybe: 0,
-    reject: 0,
-    unreviewed: 0,
-    comments: 0,
-    likes: 0
-  };
-
+function renderStatusCounts(items) {
+  const stats = { pick: 0, maybe: 0, reject: 0, unreviewed: 0 };
   for (const item of items) {
-    if (item.reviewStatus && hasReviewStatus(item.reviewStatus)) {
-      stats[item.reviewStatus] += 1;
-    } else {
-      stats.unreviewed += 1;
-    }
-    stats.comments += Array.isArray(item.socialComments) ? item.socialComments.length : 0;
-    stats.likes += Array.isArray(item.socialLikes) ? item.socialLikes.length : 0;
+    const status = hasReviewStatus(item.reviewStatus) ? item.reviewStatus : "unreviewed";
+    stats[status] += 1;
   }
-
-  const entries = [
-    ["All", stats.all, "all"],
-    ["Pick", stats.pick, "pick"],
-    ["Maybe", stats.maybe, "maybe"],
-    ["Reject", stats.reject, "reject"],
-    ["Open", stats.unreviewed, "unreviewed"],
-    ["Comments", stats.comments, "comments"],
-    ["Likes", stats.likes, "likes"]
-  ];
-  for (const [label, value, key] of entries) {
-    const item = document.createElement("div");
-    item.className = "stat";
-    item.dataset.stat = key;
-    item.innerHTML = `<strong>${value}</strong><span>${label}</span>`;
-    reviewStats.append(item);
+  for (const button of statusFilterButtons) {
+    const label = button.querySelector(".filter-count");
+    if (label) label.textContent = items.length ? stats[button.dataset.statusFilter].toLocaleString("zh-CN") : "";
   }
 }
 
 function renderError(message) {
+  collapseReviewMediaPreview();
+  activeSourceItems = [];
+  allSharedItems = [];
+  ownerFilters.replaceChildren();
+  ownerFilters.hidden = true;
+  renderStatusCounts([]);
   currentItems = [];
+  renderedCount = 0;
+  updateSelectionActions();
   grid.textContent = "";
-  count.textContent = "Shared Likes unavailable";
-  exportHtmlButton.disabled = true;
-  exportJsonButton.disabled = true;
-  clearButton.disabled = true;
+  count.textContent = "团队收藏暂不可用";
   const empty = document.createElement("p");
   empty.className = "empty";
   empty.textContent = message;
@@ -523,43 +518,39 @@ function renderItem(item) {
   const eagle = card.querySelector(".eagle");
   const title = card.querySelector("h2");
   const prompt = card.querySelector(".prompt");
-  const referenceMedia = card.querySelector(".reference-media");
-  const referenceImages = card.querySelector(".reference-images");
   const meta = card.querySelector(".meta");
   const open = card.querySelector(".open");
   const copy = card.querySelector(".copy");
   const remove = card.querySelector(".remove");
 
   const mediaUrl = getReviewMediaUrl(item);
-  const copyUrl = getReviewCopyUrl(item);
-  const copyLabel = "复制";
+  const copyUrl = normalizeUrl(item.url);
+  const copyLabel = copy.textContent;
   const pageUrl = normalizeUrl(item.pixmaxCanvasUrl) || normalizeUrl(item.website) || mediaUrl;
   const isVideo = isVideoItem(item);
   const isAudio = isAudioUrl(mediaUrl);
   const isExpandableMedia = Boolean(mediaUrl && !isAudio);
   const likeColor = normalizeColor(item.likedByColor);
-  const likeKey = getLikeKey(item);
+  const cardKey = getSocialTargetId(item);
   const downloadCode = getItemDownloadCode(item);
   const videoWatchKey = getItemVideoWatchKey(item);
 
-  card.dataset.likeKey = likeKey;
-  card.dataset.likeColor = likeColor;
-  card.classList.toggle("video-card", isVideoItem(item));
+  card.dataset.likeKey = cardKey;
   if (videoWatchKey) {
     card.dataset.watchKey = videoWatchKey;
     card.classList.toggle("video-unwatched", unreadVideoKeys.has(videoWatchKey));
   }
   card.style.setProperty("--like-color", likeColor);
-  select.checked = selectedLikeKeys.has(likeKey);
+  select.checked = selectedLikeKeys.has(cardKey);
   card.addEventListener("click", (event) => {
     if (!multiSelectMode) return;
-    if (event.target.closest("button, a, input, textarea, form, video, audio, .social")) return;
+    if (event.target.closest("button, a, label, input, textarea, form, summary, video, audio, .social, .card-toolbar")) return;
     event.preventDefault();
     select.checked = !select.checked;
-    updateSelectedKey(likeKey, select.checked);
+    updateSelectedKey(cardKey, select.checked);
   });
   select.addEventListener("change", () => {
-    updateSelectedKey(likeKey, select.checked);
+    updateSelectedKey(cardKey, select.checked);
   });
   if (isExpandableMedia) {
     preview.removeAttribute("href");
@@ -567,6 +558,7 @@ function renderItem(item) {
     if (isVideo) preview.classList.add("video-preview");
     else preview.classList.add("image-preview");
     preview.setAttribute("role", "button");
+    preview.setAttribute("aria-expanded", "false");
     preview.tabIndex = 0;
     preview.title = isVideo ? "点击画面放大/缩小视频" : "点击图片放大/缩小";
     preview.addEventListener("click", (event) => {
@@ -575,7 +567,7 @@ function renderItem(item) {
       toggleReviewMediaPreview(preview);
     });
     preview.addEventListener("keydown", (event) => {
-      if (event.key !== "Enter" && event.key !== " ") return;
+      if (event.target !== preview || (event.key !== "Enter" && event.key !== " ")) return;
       event.preventDefault();
       toggleReviewMediaPreview(preview);
     });
@@ -584,17 +576,19 @@ function renderItem(item) {
   }
   preview.append(createPreview(item, () => renderResolutionBadge(item, resolutionBadge)));
   renderResolutionBadge(item, resolutionBadge);
-  title.textContent = item.name || filenameFromUrl(mediaUrl) || (item.source === "jimeng" ? "即梦视频" : "Pixmax result");
+  const originalName = item.name || filenameFromUrl(mediaUrl) || "Pixmax 素材";
+  const eagleNumber = isVideo && (downloadCode || compactId(item.assetUuid) || compactId(item.nodeId));
+  title.textContent = eagleNumber || originalName;
+  title.title = eagleNumber && eagleNumber !== originalName ? `${eagleNumber}\n${originalName}` : originalName;
+  title.classList.toggle("asset-number", Boolean(eagleNumber));
   renderPromptContent(item, prompt);
-  renderReferenceImages(item, referenceMedia, referenceImages);
-  const savedCodes = [item.archiveCode, downloadCode].map(String).filter(Boolean).join(" · ");
-  const savedMeta = savedCodes
-    ? `${formatLikedAt(item.likedAt, item.likedBy)} · ${savedCodes}`
-    : formatLikedAt(item.likedAt, item.likedBy);
-  meta.textContent = item.source === "jimeng"
-    ? `${savedMeta} · 即梦${item.linkMayExpire ? " · 源链接可能过期" : ""}`
-    : savedMeta;
-  if (savedCodes) meta.title = `归档/下载编码：${savedCodes}`;
+  const savedCodes = [item.archiveCode, downloadCode].filter((code) =>
+    typeof code === "string" && code.trim() && !/^(undefined|null)$/i.test(code.trim())
+  );
+  const likedAt = new Date(item.likedAt);
+  const dateLabel = item.likedAt && !Number.isNaN(likedAt.getTime()) ? likedAt.toLocaleDateString("zh-CN") : "";
+  meta.textContent = [item.likedBy || "未知成员", dateLabel].filter(Boolean).join(" · ");
+  meta.title = [meta.textContent, ...new Set(savedCodes)].join(" · ");
   open.href = buildFocusUrl(pageUrl, item.nodeId, item) || mediaUrl || "#";
   open.textContent = "定位";
   open.title = item.nodeId
@@ -637,26 +631,19 @@ function renderItem(item) {
       }, 1600);
       return;
     }
-    await navigator.clipboard.writeText(copyUrl);
-    copy.textContent = "已复制";
+    try {
+      await navigator.clipboard.writeText(copyUrl);
+      copy.textContent = "已复制";
+    } catch {
+      copy.textContent = "复制失败";
+    }
     window.setTimeout(() => {
       copy.textContent = copyLabel;
     }, 1200);
   });
-  if (isJimengReviewItem(item)) {
-    copy.textContent = copyLabel;
-    copy.title = copyUrl
-      ? item.storageProvider === "pixmax"
-        ? "复制 Pixmax 归档原片链接"
-        : "复制即梦完整原片下载链接（包含全部签名参数）"
-      : "此旧记录没有捕获到原片下载链接，请回到即梦重新点官方『下载原片』后刷新收藏";
-  } else {
-    copy.title = "复制媒体链接";
-  }
-
-  if (sharedMode && item.likedBy && item.likedBy !== sharedOptions.ownerName) {
+  if (!sharedOptions.ownerName || (item.likedBy && item.likedBy !== sharedOptions.ownerName)) {
     remove.disabled = true;
-    remove.title = "Only the owner can remove this shared like.";
+    remove.title = "只有收藏者可以移除这条收藏";
   } else {
     remove.addEventListener("click", () => removeLike(item));
   }
@@ -665,93 +652,34 @@ function renderItem(item) {
   return card;
 }
 
-function renderReferenceImages(item, section, container) {
-  if (!section || !container) return;
-  container.textContent = "";
-  const images = (Array.isArray(item?.referenceImages) ? item.referenceImages : [])
-    .map((image, index) => ({
-      name: String(image?.name || `参考图 ${index + 1}`).trim(),
-      url: normalizeUrl(image?.url)
-    }))
-    .filter((image) => image.url);
-  section.hidden = !images.length;
-  for (const image of images) {
-    const link = document.createElement("a");
-    link.href = image.url;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.title = image.name;
-    const preview = document.createElement("img");
-    preview.src = image.url;
-    preview.alt = image.name;
-    preview.loading = "lazy";
-    link.append(preview);
-    container.append(link);
-  }
-}
-
 function renderPromptContent(item, container) {
-  container.textContent = "";
-  container.title = item.annotation || "";
-  const content = Array.isArray(item?.promptContent) ? item.promptContent : [];
-  const references = Array.isArray(item?.referenceImages) ? item.referenceImages : [];
-  let rendered = false;
-
-  for (const segment of content) {
-    if (segment?.type === "text" && segment.text) {
-      container.append(document.createTextNode(String(segment.text)));
-      rendered = true;
-      continue;
-    }
-    if (segment?.type !== "image") continue;
-    const referenceIndex = Number(segment.referenceIndex);
-    const reference = Number.isInteger(referenceIndex) ? references[referenceIndex] : null;
-    const url = normalizeUrl(reference?.url);
-    const name = String(segment.name || reference?.name || "参考图").trim();
-    if (!url) {
-      container.append(document.createTextNode(`@${name}`));
-      rendered = true;
-      continue;
-    }
-    const link = document.createElement("a");
-    link.className = "prompt-inline-reference";
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.title = `@${name}`;
-    const image = document.createElement("img");
-    image.src = url;
-    image.alt = `@${name}`;
-    image.loading = "lazy";
-    link.append(image);
-    container.append(link);
-    rendered = true;
-  }
-
-  if (!rendered) container.textContent = item.annotation || "No prompt captured.";
+  const content = Array.isArray(item.promptContent) ? item.promptContent : [];
+  const text = content.filter((segment) => segment?.type === "text").map((segment) => segment.text).join("");
+  container.textContent = text.trim() || item.annotation || "暂无提示词";
 }
 
 function renderReviewPanel(item, card, ribbon) {
-  const panel = card.querySelector(".review-panel");
+  const panel = card.querySelector(".review-statuses");
   if (!panel) return;
   panel.hidden = false;
 
-  const status = item.reviewStatus || "";
-  const label = REVIEW_STATUSES[status] || "Open";
+  const status = hasReviewStatus(item.reviewStatus) ? item.reviewStatus : "";
+  const ownStatus = item.reviewByMe?.status || "";
   card.dataset.reviewStatus = status || "unreviewed";
   if (ribbon) {
-    ribbon.hidden = false;
-    ribbon.textContent = label;
-    ribbon.dataset.reviewStatus = status || "unreviewed";
+    ribbon.hidden = !status;
+    ribbon.textContent = status ? REVIEW_STATUSES[status] : "";
+    ribbon.dataset.reviewStatus = status;
   }
 
   for (const button of panel.querySelectorAll("[data-review-status]")) {
     const nextStatus = button.dataset.reviewStatus;
-    button.setAttribute("aria-pressed", String(nextStatus === status));
+    button.setAttribute("aria-pressed", String(nextStatus === ownStatus));
+    button.disabled = !sharedOptions.ownerName;
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
-        await setReviewStatus(item, nextStatus === status ? "" : nextStatus);
+        await setReviewStatus(item, nextStatus === ownStatus ? "" : nextStatus);
         await loadLikesPreservingViewport();
       } catch (error) {
         button.textContent = error.message || "Failed";
@@ -760,10 +688,16 @@ function renderReviewPanel(item, card, ribbon) {
     });
   }
 
-  renderTagChips(item, panel.querySelector(".review-tags"));
+  const tagChips = card.querySelector(".review-tags");
+  renderTagChips(item, tagChips);
 
-  const form = panel.querySelector(".tag-form");
-  const input = panel.querySelector(".tag-input");
+  const editor = card.querySelector(".tag-editor");
+  const form = editor.querySelector(".tag-form");
+  const input = editor.querySelector(".tag-input");
+  editor.hidden = !sharedOptions.ownerName;
+  editor.addEventListener("toggle", () => {
+    if (editor.open) input.focus();
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const tags = parseTags(input.value);
@@ -789,20 +723,14 @@ function renderTagChips(item, wrapper) {
   if (!wrapper) return;
   wrapper.textContent = "";
   const tags = Array.isArray(item.reviewTags) ? item.reviewTags : [];
-  if (!tags.length) {
-    const empty = document.createElement("span");
-    empty.className = "tag-empty";
-    empty.textContent = "No tags";
-    wrapper.append(empty);
-    return;
-  }
 
   for (const tag of tags) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "tag-chip";
     button.textContent = `#${tag}`;
-    button.title = "Remove this tag from your review";
+    button.title = "移除自己添加的标签";
+    button.disabled = !sharedOptions.ownerName;
     button.addEventListener("click", async () => {
       button.disabled = true;
       try {
@@ -819,35 +747,47 @@ function renderTagChips(item, wrapper) {
 function renderSocial(item, card) {
   const social = card.querySelector(".social");
   if (!social) return;
-  social.hidden = !sharedMode;
-  if (!sharedMode) return;
+  social.hidden = false;
 
   const likeButton = social.querySelector(".social-like");
   const commentToggle = social.querySelector(".comment-toggle");
   const likers = social.querySelector(".social-likers");
+  const commentPreview = social.querySelector(".comment-preview");
   const comments = social.querySelector(".comments");
   const form = social.querySelector(".comment-form");
   const input = social.querySelector(".comment-input");
   const myAvatar = social.querySelector(".my-avatar");
   const socialLikes = Array.isArray(item.socialLikes) ? item.socialLikes : [];
   const socialComments = Array.isArray(item.socialComments) ? item.socialComments : [];
+  const latestComment = socialComments.at(-1);
+  const canComment = Boolean(sharedOptions.ownerName);
+  const commentLabel = socialComments.length ? `评论 ${socialComments.length}` : "评论";
   const ownColor = normalizeColor(sharedOptions?.color);
 
+  likeButton.style.setProperty("--reaction-color", normalizeColor(
+    item.socialLikedByMe ? ownColor : socialLikes[0]?.color
+  ));
+  likeButton.classList.toggle("has-reactions", Boolean(socialLikes.length));
   myAvatar.textContent = avatarInitial(sharedOptions.ownerName);
   myAvatar.style.setProperty("--avatar-color", ownColor);
   setSocialLikeButtonState(likeButton, item.socialLikedByMe, socialLikes.length);
+  likeButton.disabled = !sharedOptions.ownerName;
+  commentToggle.disabled = !canComment && !socialComments.length;
+  commentToggle.querySelector("span").textContent = commentLabel;
+  commentToggle.setAttribute("aria-expanded", "false");
+  if (latestComment) {
+    const name = createMemberName(latestComment, "strong");
+    commentPreview.append(name, document.createTextNode(` ${latestComment.text || ""}`));
+    commentPreview.title = commentPreview.textContent;
+    commentPreview.hidden = false;
+  }
 
   likers.textContent = "";
   if (socialLikes.length) likers.append(createLikeSummary(socialLikes));
 
-  comments.textContent = "";
-  for (const comment of socialComments.slice(-8)) {
-    comments.append(createCommentRow(comment));
-  }
-
   likeButton.addEventListener("click", async () => {
     likeButton.disabled = true;
-    setSocialLikeButtonState(likeButton, item.socialLikedByMe, socialLikes.length, item.socialLikedByMe ? "Removing..." : "Liking...");
+    setSocialLikeButtonState(likeButton, item.socialLikedByMe, socialLikes.length, "提交中…");
     try {
       await toggleSocialLike(item);
       await loadLikesPreservingViewport();
@@ -858,11 +798,17 @@ function renderSocial(item, card) {
   });
 
   commentToggle.addEventListener("click", () => {
-    const nextHidden = !form.hidden;
-    form.hidden = nextHidden;
-    commentToggle.classList.toggle("active", !nextHidden);
-    commentToggle.textContent = nextHidden ? "评论" : "收起评论";
-    if (!nextHidden) input.focus();
+    const open = commentToggle.getAttribute("aria-expanded") === "false";
+    if (open && socialComments.length && !comments.hasChildNodes()) {
+      const thread = document.createDocumentFragment();
+      for (const comment of socialComments) thread.append(createCommentRow(comment));
+      comments.append(thread);
+    }
+    commentPreview.hidden = open || !latestComment;
+    comments.hidden = !open || !socialComments.length;
+    form.hidden = !open || !canComment;
+    commentToggle.setAttribute("aria-expanded", String(open));
+    if (open && canComment) input.focus();
   });
 
   form.addEventListener("submit", async (event) => {
@@ -891,35 +837,25 @@ function thumbIconSvg() {
 }
 
 function setSocialLikeButtonState(button, liked, count, overrideText = "") {
-  button.classList.toggle("active", Boolean(liked));
-  const label = overrideText || (liked ? "Liked" : "Like");
+  button.setAttribute("aria-pressed", String(Boolean(liked)));
+  const label = overrideText || (liked ? "已赞" : "赞");
   button.innerHTML = `${thumbIconSvg()}<span>${label}${count ? ` ${count}` : ""}</span>`;
 }
 
 function createLikeSummary(likes) {
   const summary = document.createElement("div");
   summary.className = "like-summary";
-  const icon = document.createElement("span");
-  icon.className = "like-summary-icon";
-  icon.innerHTML = thumbIconSvg();
-  const text = document.createElement("span");
-  const names = likes.slice(0, 5).map((like) => like.userName || "Unknown");
-  text.textContent = `${names.join(", ")}${likes.length > 5 ? ` and ${likes.length - 5} more` : ""} liked this`;
-  summary.append(icon, text);
+  summary.setAttribute("aria-label", "点赞成员");
+  for (const like of likes) summary.append(createMemberName(like));
   return summary;
 }
 
-function createPersonChip(name, color) {
-  const chip = document.createElement("span");
-  chip.className = "person-chip";
-  const avatar = document.createElement("span");
-  avatar.className = "avatar";
-  avatar.textContent = avatarInitial(name);
-  avatar.style.setProperty("--avatar-color", normalizeColor(color));
-  const label = document.createElement("span");
-  label.textContent = name || "Unknown";
-  chip.append(avatar, label);
-  return chip;
+function createMemberName(member, tag = "span") {
+  const name = document.createElement(tag);
+  name.className = "social-member-name";
+  name.textContent = member.userName || "未知成员";
+  name.style.setProperty("--member-color", normalizeColor(member.color));
+  return name;
 }
 
 function createCommentRow(comment) {
@@ -933,14 +869,39 @@ function createCommentRow(comment) {
   body.className = "comment-body";
   const meta = document.createElement("div");
   meta.className = "comment-meta";
-  const name = document.createElement("strong");
-  name.textContent = comment.userName || "Unknown";
+  const name = createMemberName(comment, "strong");
   const time = document.createElement("span");
   time.textContent = compactTime(comment.createdAt);
   const text = document.createElement("p");
   text.textContent = comment.text || "";
   meta.append(name, time);
   body.append(meta, text);
+  if (comment.userName === sharedOptions?.ownerName) {
+    const remove = document.createElement("button");
+    remove.className = "remove-comment";
+    remove.type = "button";
+    remove.textContent = "删除";
+    remove.setAttribute("aria-label", "删除这条评论");
+    const feedback = document.createElement("p");
+    feedback.className = "comment-error";
+    feedback.setAttribute("role", "status");
+    feedback.hidden = true;
+    remove.addEventListener("click", async () => {
+      if (!window.confirm("确定删除这条评论？")) return;
+      remove.disabled = true;
+      feedback.hidden = true;
+      try {
+        await removeOwnComment(comment);
+        await loadLikesPreservingViewport();
+      } catch (error) {
+        feedback.textContent = error.message || "删除评论失败，请重试。";
+        feedback.hidden = false;
+        remove.disabled = false;
+      }
+    });
+    meta.append(remove);
+    body.append(feedback);
+  }
   row.append(avatar, body);
   return row;
 }
@@ -952,12 +913,14 @@ function avatarInitial(name) {
 function togglePrompts() {
   promptsVisible = !promptsVisible;
   document.body.classList.toggle("prompts-hidden", !promptsVisible);
+  togglePromptsButton.setAttribute("aria-pressed", String(promptsVisible));
   togglePromptsButton.textContent = promptsVisible ? "隐藏提示词" : "显示提示词";
 }
 
 function toggleMultiSelect() {
   multiSelectMode = !multiSelectMode;
   document.body.classList.toggle("multi-select", multiSelectMode);
+  multiSelectButton.setAttribute("aria-pressed", String(multiSelectMode));
   multiSelectButton.textContent = multiSelectMode ? "完成多选" : "多选存入 Eagle";
   if (!multiSelectMode) {
     selectedLikeKeys.clear();
@@ -981,13 +944,13 @@ function syncRenderedSelection() {
 }
 
 function updateSelectionActions() {
-  const selectedCount = currentItems.filter((item) => selectedLikeKeys.has(getLikeKey(item))).length;
+  const selectedCount = currentItems.filter((item) => selectedLikeKeys.has(getSocialTargetId(item))).length;
   batchEagleButton.disabled = !multiSelectMode || selectedCount === 0;
   batchEagleButton.textContent = selectedCount ? `批量存入 Eagle (${selectedCount})` : "批量存入 Eagle";
 }
 
 async function importSelectedLikesToEagle() {
-  const items = currentItems.filter((item) => selectedLikeKeys.has(getLikeKey(item)));
+  const items = currentItems.filter((item) => selectedLikeKeys.has(getSocialTargetId(item)));
   if (!items.length) return;
 
   batchEagleButton.disabled = true;
@@ -1014,8 +977,8 @@ async function importSelectedLikesToEagle() {
   }
 }
 function createPreview(item, onMetadata) {
-  const url = normalizeUrl(item?.url);
-  if (!url) return document.createTextNode("No preview");
+  const url = getReviewMediaUrl(item);
+  if (!url) return document.createTextNode("暂无预览");
 
   if (isVideoItem(item)) {
     const video = document.createElement("video");
@@ -1073,19 +1036,13 @@ function createPreview(item, onMetadata) {
   image.loading = "lazy";
   image.alt = "";
   image.addEventListener("error", () => {
-    image.replaceWith(document.createTextNode("Preview unavailable"));
+    image.replaceWith(document.createTextNode("预览暂不可用"));
   });
   return image;
 }
 
 function isVideoUrl(url) {
-  const value = String(url || "");
-  if (/\.(mp4|webm|mov)(\?|#|$)/i.test(value)) return true;
-  try {
-    return /(^|\.)vlabvod\.com$/i.test(new URL(value).hostname);
-  } catch {
-    return false;
-  }
+  return /\.(mp4|webm|mov)(\?|#|$)/i.test(String(url || ""));
 }
 
 function isVideoItem(item) {
@@ -1191,48 +1148,6 @@ async function initializeSharedWatchedVideoBaseline(result) {
   }
 }
 
-async function initializeLocalWatchedVideoBaseline(items) {
-  const { knownKeys, reviewModelAt, unreadKeys, watchedKeys } = await getLocalWatchedVideoState();
-  const nextKnownKeys = new Set(knownKeys);
-  const nextUnreadKeys = new Set(unreadKeys.filter((key) => !watchedKeys.includes(key)));
-  let changed = nextUnreadKeys.size !== unreadKeys.length;
-  if (!reviewModelAt) {
-    nextUnreadKeys.clear();
-    for (const key of getItemVideoWatchKeys(items)) nextKnownKeys.add(key);
-    watchedVideoKeys = new Set(watchedKeys);
-    knownVideoKeys = nextKnownKeys;
-    unreadVideoKeys = nextUnreadKeys;
-    const now = new Date().toISOString();
-    await setLocalWatchedVideoState({
-      knownKeys: [...nextKnownKeys],
-      reviewModelAt: now,
-      reviewBaselineAt: now,
-      baselineAt: now,
-      unreadKeys: [...nextUnreadKeys],
-      watchedKeys
-    }).catch(() => {});
-    return;
-  }
-  for (const key of getItemVideoWatchKeys(items)) {
-    if (nextKnownKeys.has(key)) continue;
-    nextKnownKeys.add(key);
-    if (!watchedKeys.includes(key)) nextUnreadKeys.add(key);
-    changed = true;
-  }
-  watchedVideoKeys = new Set(watchedKeys);
-  knownVideoKeys = nextKnownKeys;
-  unreadVideoKeys = nextUnreadKeys;
-  if (changed) {
-    setLocalWatchedVideoState({
-      knownKeys: [...nextKnownKeys],
-      reviewModelAt,
-      reviewBaselineAt: reviewModelAt,
-      unreadKeys: [...nextUnreadKeys],
-      watchedKeys
-    }).catch(() => {});
-  }
-}
-
 async function markItemVideoWatched(item) {
   const watchKey = getItemVideoWatchKey(item);
   if (!watchKey) return;
@@ -1241,23 +1156,11 @@ async function markItemVideoWatched(item) {
   knownVideoKeys.add(watchKey);
   unreadVideoKeys.delete(watchKey);
   syncRenderedVideoWatchState(watchKey);
-  if (sharedMode && sharedOptions?.enabled) {
+  if (sharedOptions?.ownerName) {
     await persistSharedVideoState({
       knownVideoKeys: [...knownVideoKeys],
       unreadVideoKeys: [...unreadVideoKeys],
       watchedVideoKeys: [...watchedVideoKeys]
-    });
-  } else {
-    const state = await getLocalWatchedVideoState();
-    const now = new Date().toISOString();
-    await setLocalWatchedVideoState({
-      ...state,
-      baselineAt: state.baselineAt || now,
-      knownKeys: [...knownVideoKeys],
-      reviewModelAt: state.reviewModelAt || now,
-      reviewBaselineAt: state.reviewBaselineAt || now,
-      unreadKeys: [...unreadVideoKeys],
-      watchedKeys: [...watchedVideoKeys]
     });
   }
 }
@@ -1335,180 +1238,8 @@ function getLikeKey(item) {
 }
 
 function removeLike(item) {
-  if (sharedMode) {
-    removeSharedLike(item).then(loadLikes, (error) => renderError(error.message || String(error)));
-    return;
-  }
-
-  chrome.storage.local.get({ [LIKES_STORAGE_KEY]: [] }, (result) => {
-    const targetKey = getLikeKey(item);
-    const items = (Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : [])
-      .filter((likedItem) => getLikeKey(likedItem) !== targetKey);
-    chrome.storage.local.set({ [LIKES_STORAGE_KEY]: items });
-  });
-}
-
-function clearLikes() {
-  if (sharedMode) {
-    if (!confirm("Clear your shared Pixmax Likes? Other users will not be changed.")) return;
-    clearSharedLikes().then(loadLikes, (error) => renderError(error.message || String(error)));
-    return;
-  }
-
-  if (!confirm("Clear all Pixmax Likes?")) return;
-  chrome.storage.local.set({ [LIKES_STORAGE_KEY]: [] });
-}
-
-function exportHtml() {
-  downloadBlob(
-    `pixmax-likes-${dateSlug()}.html`,
-    "text/html;charset=utf-8",
-    buildExportHtml(currentItems)
-  );
-}
-
-function exportJson() {
-  downloadBlob(
-    `pixmax-likes-${dateSlug()}.json`,
-    "application/json;charset=utf-8",
-    JSON.stringify(
-      {
-        exportedAt: new Date().toISOString(),
-        source: "PixmaxHub Plug",
-        items: currentItems
-      },
-      null,
-      2
-    )
-  );
-}
-
-function downloadBlob(filename, type, content) {
-  const url = URL.createObjectURL(new Blob([content], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function buildExportHtml(items) {
-  const cards = items.map(renderExportCard).join("\n");
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pixmax Likes Export</title>
-  <style>
-    :root { color-scheme: dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-    body { margin: 0; background: #151618; color: #f3f4f6; }
-    header { padding: 24px; border-bottom: 1px solid #30343a; background: #1e2024; }
-    h1, h2, p { margin: 0; }
-    h1 { font-size: 22px; }
-    .sub { margin-top: 6px; color: #a9adb5; font-size: 13px; }
-    main { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; padding: 20px 24px 28px; }
-    article { overflow: hidden; border: 1px solid #30343a; border-radius: 8px; background: #1e2024; }
-    .preview { display: grid; min-height: 210px; aspect-ratio: 4 / 3; place-items: center; background: #0f1012; color: #858b95; text-decoration: none; }
-    img, video { width: 100%; height: 100%; object-fit: cover; }
-    audio { width: calc(100% - 24px); }
-    .body { display: grid; gap: 9px; padding: 12px; }
-    h2 { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-    .prompt { max-height: 190px; overflow: auto; white-space: pre-wrap; word-break: break-word; color: #a9adb5; font-size: 12px; line-height: 1.5; }
-    .prompt-inline-reference { display: inline-flex; width: 28px; height: 28px; margin: 0 4px; overflow: hidden; border: 1px solid #4a5059; border-radius: 7px; vertical-align: middle; }
-    .prompt-inline-reference img { display: block; width: 100%; height: 100%; object-fit: cover; }
-    .references { display: grid; gap: 6px; color: #858b95; font-size: 11px; }
-    .references > div { display: flex; flex-wrap: wrap; gap: 7px; }
-    .references a { display: block; width: 58px; height: 58px; overflow: hidden; border: 1px solid #3c4148; border-radius: 7px; }
-    .references img { width: 100%; height: 100%; object-fit: cover; }
-    .meta { color: #858b95; font-size: 12px; line-height: 1.5; }
-    .open { color: #f3f4f6; font-size: 12px; }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>Pixmax Likes Export</h1>
-    <p class="sub">${items.length} liked result${items.length === 1 ? "" : "s"} 路 Exported ${escapeHtml(new Date().toLocaleString())}</p>
-  </header>
-  <main>
-${cards || "    <p>No liked results.</p>"}
-  </main>
-</body>
-</html>`;
-}
-
-function renderExportCard(item) {
-  const mediaUrl = getReviewMediaUrl(item);
-  const pageUrl = normalizeUrl(item.pixmaxCanvasUrl) || normalizeUrl(item.website);
-  const title = item.name || filenameFromUrl(mediaUrl) || "Pixmax result";
-  const preview = renderExportPreview(item);
-  const meta = formatLikedAt(item.likedAt, item.likedBy);
-  const referenceImages = renderExportReferenceImages(item);
-  const openLink = pageUrl
-    ? `<a class="open" href="${escapeAttribute(buildFocusUrl(pageUrl, item.nodeId, item))}" target="_blank" rel="noreferrer">Open original</a>`
-    : "";
-
-  return `    <article>
-      <a class="preview" href="${escapeAttribute(mediaUrl || pageUrl || "#")}" target="_blank" rel="noreferrer">${preview}</a>
-      <div class="body">
-        <h2 title="${escapeAttribute(title)}">${escapeHtml(title)}</h2>
-        <p class="prompt">${renderExportPrompt(item)}</p>
-        ${referenceImages}
-        <p class="meta">${escapeHtml(meta)}</p>
-        ${openLink}
-      </div>
-    </article>`;
-}
-
-function renderExportPrompt(item) {
-  const content = Array.isArray(item?.promptContent) ? item.promptContent : [];
-  const references = Array.isArray(item?.referenceImages) ? item.referenceImages : [];
-  let rendered = "";
-  for (const segment of content) {
-    if (segment?.type === "text" && segment.text) {
-      rendered += escapeHtml(segment.text);
-      continue;
-    }
-    if (segment?.type !== "image") continue;
-    const referenceIndex = Number(segment.referenceIndex);
-    const reference = Number.isInteger(referenceIndex) ? references[referenceIndex] : null;
-    const url = normalizeUrl(reference?.url);
-    const name = String(segment.name || reference?.name || "参考图").trim();
-    rendered += url
-      ? `<a class="prompt-inline-reference" href="${escapeAttribute(url)}" target="_blank" rel="noreferrer" title="${escapeAttribute(`@${name}`)}"><img src="${escapeAttribute(url)}" alt="${escapeAttribute(`@${name}`)}"></a>`
-      : escapeHtml(`@${name}`);
-  }
-  return rendered || escapeHtml(item.annotation || "No prompt captured.");
-}
-
-function renderExportPreview(item) {
-  const url = getReviewMediaUrl(item);
-  if (!url) return "No preview";
-  const escapedUrl = escapeAttribute(url);
-  if (isVideoItem(item)) {
-    const poster = normalizeUrl(item.pixmaxPreviewUrl || item.poster || item.thumbnailUrl);
-    const posterAttribute = poster ? ` poster="${escapeAttribute(poster)}"` : "";
-    return `<video src="${escapedUrl}"${posterAttribute} controls muted preload="metadata"></video>`;
-  }
-  if (/\.(mp3|wav|m4a|aac|ogg)(\?|#|$)/i.test(url)) {
-    return `<audio src="${escapedUrl}" controls preload="metadata"></audio>`;
-  }
-  return `<img src="${escapedUrl}" alt="">`;
-}
-
-function renderExportReferenceImages(item) {
-  const images = (Array.isArray(item?.referenceImages) ? item.referenceImages : [])
-    .map((image, index) => ({
-      name: String(image?.name || `参考图 ${index + 1}`).trim(),
-      url: normalizeUrl(image?.url)
-    }))
-    .filter((image) => image.url);
-  if (!images.length) return "";
-  return `<div class="references"><strong>参考图片</strong><div>${images.map((image) =>
-    `<a href="${escapeAttribute(image.url)}" target="_blank" rel="noreferrer"><img src="${escapeAttribute(image.url)}" alt="${escapeAttribute(image.name)}"></a>`
-  ).join("")}</div></div>`;
+  if (!sharedOptions?.ownerName) return;
+  removeSharedLike(item).then(loadLikes, (error) => renderError(error.message || String(error)));
 }
 
 function normalizeUrl(value) {
@@ -1516,29 +1247,19 @@ function normalizeUrl(value) {
   return /^https?:\/\//i.test(url) ? url : "";
 }
 
-function isJimengReviewItem(item) {
-  return String(item?.source || "").toLowerCase() === "jimeng"
-    || String(item?.likeKey || "").startsWith("jimeng:");
-}
+function isPixmaxReviewItem(item) {
+  if (item?.pixmaxAssetUuid || item?.storageProvider === "pixmax") return true;
+  if (!item?.website) return !item?.source || item.source === "pixmax";
 
-function getReviewOriginalUrl(item) {
-  if (!isJimengReviewItem(item)) return "";
-  const originalUrl = normalizeUrl(item?.originalUrl);
-  const previewUrl = normalizeUrl(item?.previewUrl);
-  if (!originalUrl || (previewUrl && originalUrl === previewUrl)) return "";
-  return originalUrl;
+  try {
+    return new URL(item.website).origin === "https://app.pixmax.cn";
+  } catch {
+    return false;
+  }
 }
 
 function getReviewMediaUrl(item) {
-  return getReviewOriginalUrl(item)
-    || normalizeUrl(item?.url)
-    || normalizeUrl(item?.previewUrl);
-}
-
-function getReviewCopyUrl(item) {
-  return isJimengReviewItem(item)
-    ? getReviewOriginalUrl(item)
-    : normalizeUrl(item?.url);
+  return normalizeUrl(item?.url) || normalizeUrl(item?.previewUrl);
 }
 
 function buildFocusUrl(value, nodeId, item = {}) {
@@ -1576,29 +1297,6 @@ function filenameFromUrl(value) {
   }
 }
 
-function escapeHtml(value) {
-  return String(value || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function escapeAttribute(value) {
-  return escapeHtml(value).replace(/"/g, "&quot;");
-}
-
-function dateSlug() {
-  return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-}
-
-function formatLikedAt(value, likedBy = "") {
-  const suffix = likedBy ? ` by ${likedBy}` : "";
-  if (!value) return `Saved${suffix || " locally"}`;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return `Saved${suffix || " locally"}`;
-  return `Liked ${date.toLocaleString()}${suffix}`;
-}
-
 function compactTime(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
@@ -1609,14 +1307,13 @@ function compactTime(value) {
   return date.toLocaleDateString();
 }
 
-function getSharedOptions(options) {
-  const fileUuid = String(options.sharedLikesFileUuid || "").trim();
-  const ownerName = String(options.sharedLikesOwnerName || "").trim();
+function getSharedOptions(project) {
+  const { fileUuid, ownerName } = project;
   return {
-    color: normalizeColor(options.sharedLikesColor),
-    enabled: Boolean(options.sharedLikesEnabled && fileUuid && ownerName),
+    color: normalizeColor(project.color),
     fileUuid,
-    ownerName
+    ownerName,
+    projectId: project.id
   };
 }
 
@@ -1661,6 +1358,7 @@ function parseSharedLikeText(value) {
     return {
       color: normalizeColor(data.color),
       ownerName: String(data.ownerName || "").trim(),
+      projectId: String(data.projectId || "").trim(),
       settings: data.settings && typeof data.settings === "object" ? data.settings : {},
       items: data.items.filter((item) => item && typeof item === "object")
     };
@@ -1722,7 +1420,8 @@ function normalizeSocialData(data = {}) {
       ? data.comments
           .filter((comment) => comment && typeof comment === "object")
           .map((comment) => ({
-            id: String(comment.id || crypto.randomUUID()),
+            id: String(comment.id || ""),
+            projectId: String(comment.projectId || "").trim(),
             targetKey: String(comment.targetKey || ""),
             targetOwner: String(comment.targetOwner || ""),
             userName: String(comment.userName || "").trim(),
@@ -1736,6 +1435,7 @@ function normalizeSocialData(data = {}) {
       ? data.likes
           .filter((like) => like && typeof like === "object")
           .map((like) => ({
+            projectId: String(like.projectId || "").trim(),
             targetKey: String(like.targetKey || ""),
             targetOwner: String(like.targetOwner || ""),
             userName: String(like.userName || "").trim(),
@@ -1748,6 +1448,7 @@ function normalizeSocialData(data = {}) {
       ? data.reviews
           .filter((review) => review && typeof review === "object")
           .map((review) => ({
+            projectId: String(review.projectId || "").trim(),
             targetKey: String(review.targetKey || ""),
             targetOwner: String(review.targetOwner || ""),
             userName: String(review.userName || "").trim(),
@@ -1925,13 +1626,10 @@ async function enrichItemsWithOriginalAssetInfo(items) {
   const pendingByFileUuid = new Map();
   let changed = false;
   for (const item of items || []) {
-    const needsJimengMetadata = isJimengReviewItem(item)
-      && (!item.annotation || !item.promptContent?.length || !item.referenceImages?.length);
     if (
       getItemDownloadCode(item) &&
       normalizeFocusRect(item.focusRect) &&
-      (!isVideoItem(item) || getVideoDimensions(item)) &&
-      !needsJimengMetadata
+      (!isVideoItem(item) || getVideoDimensions(item))
     ) continue;
     const fileUuid = String(item?.fileUuid || "").trim();
     const nodeId = String(item?.nodeId || "").trim();
@@ -1992,7 +1690,10 @@ async function enrichItemsWithOriginalAssetInfo(items) {
 
 function findSharedLikesOwnerNode(nodes, ownerName) {
   const textNodes = nodes.filter(isTextLikeNode);
-  const marked = textNodes.find((node) => parseSharedLikeText(getRawNodeText(node))?.ownerName === ownerName);
+  const marked = textNodes.find((node) => {
+    const parsed = parseSharedLikeText(getRawNodeText(node));
+    return parsed?.ownerName === ownerName;
+  });
   if (marked) return marked;
 
   const byLabel = textNodes.find((node) => getRawNodeLabel(node) === ownerName);
@@ -2063,6 +1764,7 @@ function buildSharedLikeText(ownerName, items, color = DEFAULT_LIKE_COLOR, setti
         {
           version: 1,
           ownerName,
+          projectId: sharedOptions?.projectId || "",
           color: normalizeColor(color),
           settings,
           updatedAt: new Date().toISOString(),
@@ -2174,6 +1876,7 @@ function getSharedLikesFromCanvas(canvas, ownerName) {
   const ownerRecords = [];
   const assetInfoByNodeId = buildAssetInfoByNodeId(canvas.nodes ?? []);
   let socialData = normalizeSocialData();
+  const comments = new Map();
 
   for (const node of canvas.nodes ?? []) {
     if (!isTextLikeNode(node)) continue;
@@ -2201,9 +1904,15 @@ function getSharedLikesFromCanvas(canvas, ownerName) {
     }
 
     const parsedSocialData = parseSocialDataText(getRawNodeText(node));
-    if (parsedSocialData) socialData = parsedSocialData;
+    if (parsedSocialData) {
+      socialData = parsedSocialData;
+      for (const comment of parsedSocialData.comments) {
+        comments.set(getCommentKey(comment), comment);
+      }
+    }
   }
 
+  socialData.comments = [...comments.values()];
   allItems.sort((first, second) => String(second.likedAt || "").localeCompare(String(first.likedAt || "")));
   return {
     allItems: attachSocialData(allItems, socialData, ownerName, ownerColors),
@@ -2299,6 +2008,13 @@ function getSocialEntryTargetId(entry) {
   return JSON.stringify([String(entry?.targetOwner || ""), String(entry?.targetKey || "")]);
 }
 
+function getCommentKey(comment) {
+  return JSON.stringify([
+    comment.targetOwner, comment.targetKey, comment.userName,
+    comment.id || [comment.createdAt, comment.text]
+  ]);
+}
+
 async function getSharedLikedItems(options) {
   sharedOptions = options;
   const canvas = await fetchSharedCanvas();
@@ -2315,7 +2031,7 @@ async function getSharedLikedItems(options) {
     })
   );
   syncSharedRuntimeItemsFromOwnerRecords(result);
-  if (changedRecords.length) {
+  if (options.ownerName && changedRecords.length) {
     persistEnrichedSharedItems(canvas, changedRecords).catch(() => {});
   }
   return result;
@@ -2481,11 +2197,13 @@ async function saveSharedOwnItems(items, retryCount = 1) {
     throw new Error(result.errMessage || result.errCode || "Could not update shared Likes.");
   }
 
-  try {
-    const nextCanvas = await fetchSharedCanvas();
-    await upsertLikeIndexForOwner(nextCanvas, sharedOptions.ownerName, sharedOptions.color, items);
-  } catch {
-    // Likes were saved successfully; the index can be repaired on the next write.
+  if (!sharedOptions.projectId) {
+    try {
+      const nextCanvas = await fetchSharedCanvas();
+      await upsertLikeIndexForOwner(nextCanvas, sharedOptions.ownerName, sharedOptions.color, items);
+    } catch {
+      // Likes were saved successfully; the index can be repaired on the next write.
+    }
   }
 }
 
@@ -2589,7 +2307,6 @@ function buildSocialDataNode(nodes, data) {
 }
 
 async function toggleSocialLike(item) {
-  if (!sharedMode) return;
   const targetKey = getLikeKey(item);
   const targetOwner = String(item.likedBy || "");
   const userName = sharedOptions.ownerName;
@@ -2607,6 +2324,7 @@ async function toggleSocialLike(item) {
     );
     if (likes.length === data.likes.length) {
       likes.push({
+        projectId: sharedOptions.projectId,
         targetKey,
         targetOwner,
         userName,
@@ -2622,7 +2340,6 @@ async function toggleSocialLike(item) {
 }
 
 async function addSocialComment(item, text) {
-  if (!sharedMode) return;
   const targetKey = getLikeKey(item);
   const targetOwner = String(item.likedBy || "");
   const userName = sharedOptions.ownerName;
@@ -2636,6 +2353,7 @@ async function addSocialComment(item, text) {
       ...data.comments,
       {
         id: crypto.randomUUID(),
+        projectId: sharedOptions.projectId,
         targetKey,
         targetOwner,
         userName,
@@ -2645,6 +2363,38 @@ async function addSocialComment(item, text) {
       }
     ]
   }));
+}
+
+async function removeOwnComment(comment, options = sharedOptions, retryCount = 1) {
+  const { fileUuid, ownerName } = options || {};
+  if (!fileUuid || !ownerName || comment.userName !== ownerName) {
+    throw new Error("只能删除当前共享用户名发表的评论。");
+  }
+  const targetKey = getCommentKey(comment);
+  const canvas = await fetchCanvas(fileUuid);
+  const update = [];
+  for (const node of canvas.nodes ?? []) {
+    const data = parseSocialDataText(getRawNodeText(node));
+    if (!data) continue;
+    const comments = data.comments.filter((entry) => getCommentKey(entry) !== targetKey);
+    if (comments.length === data.comments.length) continue;
+    update.push({
+      uuid: node.uuid,
+      metaData: node.metaData || "{}",
+      nodeText: buildSocialDataText({ ...data, comments })
+    });
+  }
+  if (!update.length) return;
+
+  const result = await apiPost("/canvas/node/batch", {
+    fileUuid, baseRevision: canvas.revision, create: [], update, delete: []
+  });
+  if (!result.success) {
+    if (result.errCode === CANVAS_REVISION_CONFLICT && retryCount > 0) {
+      return removeOwnComment(comment, options, retryCount - 1);
+    }
+    throw new Error(result.errMessage || result.errCode || "删除评论失败，请重试。");
+  }
 }
 
 async function setReviewStatus(item, status) {
@@ -2674,11 +2424,6 @@ async function removeReviewTag(item, tag) {
 }
 
 async function updateReviewData(item, mutator) {
-  if (!sharedMode) {
-    await updateLocalReviewData(item, mutator);
-    return;
-  }
-
   const targetKey = getLikeKey(item);
   const targetOwner = String(item.likedBy || "");
   const userName = sharedOptions.ownerName;
@@ -2703,6 +2448,7 @@ async function updateReviewData(item, mutator) {
       targetKey,
       targetOwner,
       userName,
+      projectId: sharedOptions.projectId,
       color,
       status: "",
       tags: []
@@ -2713,6 +2459,7 @@ async function updateReviewData(item, mutator) {
       targetKey,
       targetOwner,
       userName,
+      projectId: sharedOptions.projectId,
       color,
       tags: parseTags((mutated.tags || []).join(",")),
       updatedAt: new Date().toISOString()
@@ -2722,109 +2469,6 @@ async function updateReviewData(item, mutator) {
       ...data,
       reviews
     };
-  });
-}
-
-async function updateLocalReviewData(item, mutator) {
-  const targetKey = getLikeKey(item);
-  if (!targetKey) return;
-
-  const items = await getLocalLikedItems();
-  const index = items.findIndex((likedItem) => getLikeKey(likedItem) === targetKey);
-  if (index < 0) return;
-
-  const previous = {
-    status: items[index].reviewStatus || "",
-    tags: Array.isArray(items[index].reviewTags) ? items[index].reviewTags : []
-  };
-  const mutated = mutator(previous);
-  items[index] = {
-    ...items[index],
-    reviewStatus: hasReviewStatus(mutated.status) ? mutated.status : "",
-    reviewTags: parseTags((mutated.tags || []).join(",")),
-    reviewedAt: new Date().toISOString()
-  };
-
-  await setLocalLikedItems(items);
-}
-
-function getLocalLikedItems() {
-  return new Promise((resolve, reject) => {
-    chrome.storage.local.get({ [LIKES_STORAGE_KEY]: [] }, (result) => {
-      const runtimeError = chrome.runtime.lastError;
-      if (runtimeError) {
-        reject(new Error(runtimeError.message));
-        return;
-      }
-      resolve(Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : []);
-    });
-  });
-}
-
-function setLocalLikedItems(items) {
-  return new Promise((resolve, reject) => {
-    chrome.storage.local.set({ [LIKES_STORAGE_KEY]: items }, () => {
-      const runtimeError = chrome.runtime.lastError;
-      if (runtimeError) reject(new Error(runtimeError.message));
-      else resolve();
-    });
-  });
-}
-
-function getLocalWatchedVideoKeys() {
-  return getLocalWatchedVideoState().then((state) => state.watchedKeys);
-}
-
-function getLocalWatchedVideoState() {
-  return new Promise((resolve, reject) => {
-    chrome.storage.local.get(
-      {
-        [KNOWN_VIDEO_STORAGE_KEY]: [],
-        [UNREAD_VIDEO_STORAGE_KEY]: [],
-        [WATCHED_VIDEO_STORAGE_KEY]: [],
-        [WATCHED_VIDEO_BASELINE_KEY]: "",
-        [WATCHED_VIDEO_REVIEW_BASELINE_KEY]: "",
-        [KNOWN_VIDEO_REVIEW_MODEL_KEY]: ""
-      },
-      (result) => {
-        const runtimeError = chrome.runtime.lastError;
-        if (runtimeError) {
-          reject(new Error(runtimeError.message));
-          return;
-        }
-        const watchedKeys = getWatchedVideoKeys({ watchedVideoKeys: result[WATCHED_VIDEO_STORAGE_KEY] });
-        resolve({
-          baselineAt: String(result[WATCHED_VIDEO_BASELINE_KEY] || ""),
-          knownKeys: getKnownVideoKeys({ knownVideoKeys: result[KNOWN_VIDEO_STORAGE_KEY] }),
-          reviewBaselineAt: String(result[WATCHED_VIDEO_REVIEW_BASELINE_KEY] || ""),
-          reviewModelAt: String(result[KNOWN_VIDEO_REVIEW_MODEL_KEY] || ""),
-          unreadKeys: getUnreadVideoKeys({ unreadVideoKeys: result[UNREAD_VIDEO_STORAGE_KEY] }).filter(
-            (key) => !watchedKeys.includes(key)
-          ),
-          watchedKeys
-        });
-      }
-    );
-  });
-}
-
-function setLocalWatchedVideoState(state = {}) {
-  return new Promise((resolve, reject) => {
-    chrome.storage.local.set(
-      {
-        [KNOWN_VIDEO_STORAGE_KEY]: getKnownVideoKeys({ knownVideoKeys: state.knownKeys }),
-        [UNREAD_VIDEO_STORAGE_KEY]: getUnreadVideoKeys({ unreadVideoKeys: state.unreadKeys }),
-        [WATCHED_VIDEO_STORAGE_KEY]: getWatchedVideoKeys({ watchedVideoKeys: state.watchedKeys }),
-        [WATCHED_VIDEO_BASELINE_KEY]: state.baselineAt || "",
-        [WATCHED_VIDEO_REVIEW_BASELINE_KEY]: state.reviewBaselineAt || "",
-        [KNOWN_VIDEO_REVIEW_MODEL_KEY]: state.reviewModelAt || ""
-      },
-      () => {
-        const runtimeError = chrome.runtime.lastError;
-        if (runtimeError) reject(new Error(runtimeError.message));
-        else resolve();
-      }
-    );
   });
 }
 
@@ -2923,10 +2567,6 @@ async function removeSharedLike(item) {
   const targetKey = getLikeKey(item);
   const items = (parsed?.items || []).filter((likedItem) => getLikeKey(likedItem) !== targetKey);
   await saveSharedOwnItems(items);
-}
-
-async function clearSharedLikes() {
-  await saveSharedOwnItems([]);
 }
 
 function normalizeColor(value) {

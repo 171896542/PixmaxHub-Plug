@@ -1,26 +1,13 @@
 {
   "manifest_version": 3,
   "name": "PixmaxHub Plug",
-  "version": "2.0.35",
-  "description": "Add Pixmax and Jimeng collection helpers, Eagle import, and a shared team review board.",
+  "version": "2.0.57",
+  "description": "Add Pixmax collection helpers, Eagle import, and a shared team review board.",
   "permissions": [
-    "storage",
-    "webRequest"
+    "storage"
   ],
   "host_permissions": [
     "https://app.pixmax.cn/*",
-    "https://jimeng.jianying.com/*",
-    "https://*.jianying.com/*",
-    "https://*.jimeng.com/*",
-    "https://*.vlabvod.com/*",
-    "https://*.vlabstatic.com/*",
-    "https://*.byteimg.com/*",
-    "https://*.ibytedtos.com/*",
-    "https://*.bytecdn.cn/*",
-    "https://*.bytecdn.com/*",
-    "https://*.volces.com/*",
-    "https://*.volccdn.com/*",
-    "https://*.aliyuncs.com/*",
     "https://api.github.com/*",
     "https://codeload.github.com/*",
     "https://raw.githubusercontent.com/*",
@@ -47,26 +34,8 @@
       ],
       "js": [
         "relay.js",
+        "project-scopes.js",
         "content.js"
-      ],
-      "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "https://jimeng.jianying.com/*"
-      ],
-      "js": [
-        "jimeng-page.js"
-      ],
-      "run_at": "document_start",
-      "world": "MAIN"
-    },
-    {
-      "matches": [
-        "https://jimeng.jianying.com/*"
-      ],
-      "js": [
-        "jimeng.js"
       ],
       "run_at": "document_idle"
     }

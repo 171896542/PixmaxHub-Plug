@@ -7,53 +7,56 @@
     <link rel="stylesheet" href="likes.css">
   </head>
   <body>
-    <header>
-      <div>
-        <h1>Pixmax Review Board</h1>
-        <p id="count">Loading...</p>
+    <header class="board-header">
+      <div class="board-heading">
+        <div class="board-brand">
+          <span class="board-mark" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 21 4.2 13.2a5.35 5.35 0 0 1 7.57-7.57l.23.23.23-.23a5.35 5.35 0 1 1 7.57 7.57L12 21Z"/>
+            </svg>
+          </span>
+          <h1>Pixmax Review Board</h1>
+        </div>
+        <select id="reviewProject" aria-label="项目空间" disabled><option>读取项目中…</option></select>
+        <input id="searchLikes" type="search" aria-label="搜索收藏" placeholder="搜索收藏">
       </div>
-      <div class="header-actions">
-        <button id="refreshLikes" type="button">刷新收藏库</button>
-        <button id="togglePrompts" type="button">显示提示词</button>
-        <button id="multiSelect" type="button">多选存入 Eagle</button>
-        <button id="batchEagle" type="button" disabled>批量存入 Eagle</button>
-        <button id="exportHtml" type="button">Export HTML</button>
-        <button id="exportJson" type="button">Export JSON</button>
-        <button id="clearLikes" type="button">Clear All</button>
+      <div class="filter-bar">
+        <div class="status-filter" role="group" aria-label="评审状态">
+          <button type="button" data-status-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-status-filter="pick">入选<span class="filter-count"></span></button>
+          <button type="button" data-status-filter="maybe">待定<span class="filter-count"></span></button>
+          <button type="button" data-status-filter="reject">淘汰<span class="filter-count"></span></button>
+          <button type="button" data-status-filter="unreviewed">未审<span class="filter-count"></span></button>
+        </div>
+        <div class="filter-selects">
+          <select id="resolutionFilter" aria-label="按视频分辨率筛选">
+            <option value="all">全部分辨率</option>
+            <option value="4k">4K</option>
+            <option value="1080p">1080p</option>
+            <option value="720p">720p</option>
+          </select>
+        </div>
+        <p id="count" role="status">正在读取收藏…</p>
       </div>
+      <nav id="ownerFilters" class="owner-filters" aria-label="按成员筛选" hidden></nav>
     </header>
-
-    <section class="review-controls" aria-label="Review filters">
-      <label class="search-field">
-        <span>搜索</span>
-        <input id="searchLikes" type="search" placeholder="名称、下载编码、提示词、成员、标签、评论">
-      </label>
-      <div class="status-filter" role="group" aria-label="Review status">
-        <button type="button" data-status-filter="all" aria-pressed="true">全部</button>
-        <button type="button" data-status-filter="pick">入选</button>
-        <button type="button" data-status-filter="maybe">待定</button>
-        <button type="button" data-status-filter="reject">淘汰</button>
-        <button type="button" data-status-filter="unreviewed">未审</button>
-      </div>
-      <div class="resolution-filter" role="group" aria-label="视频分辨率">
-        <span>视频分辨率</span>
-        <button type="button" data-resolution-filter="all" aria-pressed="true">全部</button>
-        <button type="button" data-resolution-filter="4k">4K</button>
-        <button type="button" data-resolution-filter="1080p">1080p</button>
-        <button type="button" data-resolution-filter="720p">720p</button>
-      </div>
-    </section>
-    <section id="reviewStats" class="review-stats" aria-label="Review summary"></section>
-    <nav id="ownerFilters" class="owner-filters" aria-label="Shared Like owners"></nav>
-
+    <div id="reviewCanvasNotice" hidden>
+      <p id="reviewCanvasStatus" role="status"></p>
+      <button id="createReviewDatabase" type="button" hidden>创建项目数据库</button>
+    </div>
     <main id="likesGrid" class="grid"></main>
+    <div class="board-dock" role="group" aria-label="收藏操作">
+      <button id="refreshLikes" type="button">刷新收藏库</button>
+      <button id="togglePrompts" type="button" aria-pressed="false">显示提示词</button>
+      <button id="multiSelect" type="button" aria-pressed="false">多选存入 Eagle</button>
+      <button id="batchEagle" type="button" disabled>批量存入 Eagle</button>
+    </div>
 
     <template id="likeTemplate">
       <article class="card">
         <label class="select-card" title="选择这个收藏">
           <input class="select-like" type="checkbox">
         </label>
-        <span class="badge" aria-label="Liked">♥</span>
         <div class="preview-wrap">
           <a class="preview" target="_blank" rel="noreferrer"></a>
           <div class="resolution-badge" hidden></div>
@@ -61,46 +64,67 @@
         </div>
         <div class="body">
           <h2></h2>
-          <p class="prompt"></p>
-          <section class="reference-media" hidden>
-            <span>参考图片</span>
-            <div class="reference-images"></div>
-          </section>
           <p class="meta"></p>
-          <div class="actions">
+          <p class="prompt"></p>
+          <div class="card-toolbar">
+            <div class="review-statuses" role="group" aria-label="标记评审状态" hidden>
+              <button type="button" data-review-status="pick">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg>入选
+              </button>
+              <button type="button" data-review-status="maybe">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3l2 1"/></svg>待定
+              </button>
+              <button type="button" data-review-status="reject">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7"/></svg>淘汰
+              </button>
+            </div>
+          </div>
+          <div class="actions" role="group" aria-label="素材操作">
             <a class="open" target="_blank" rel="noreferrer" title="定位到收藏内容">定位</a>
-            <button class="copy" type="button" title="复制链接">复制</button>
+            <button class="copy" type="button" title="复制素材链接到剪贴板">复制链接</button>
             <button class="eagle" type="button" title="存入 Eagle">Eagle</button>
             <button class="remove" type="button" title="从 Review Board 移除">删除</button>
           </div>
-          <section class="review-panel" hidden>
-            <div class="review-statuses" role="group" aria-label="Review decision">
-              <button type="button" data-review-status="pick">入选</button>
-              <button type="button" data-review-status="maybe">待定</button>
-              <button type="button" data-review-status="reject">淘汰</button>
-            </div>
-            <div class="review-tags"></div>
-            <form class="tag-form">
-              <input class="tag-input" type="text" maxlength="120" placeholder="添加标签，用逗号分隔">
-              <button class="tag-submit" type="submit">添加</button>
-            </form>
-          </section>
-          <section class="social" hidden>
+          <section class="social" aria-label="点赞与评论" hidden>
             <div class="social-bar">
               <button class="social-like" type="button">赞</button>
-              <button class="comment-toggle" type="button">评论</button>
+              <button class="comment-toggle" type="button">
+                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H6l-3 2v-2a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z"/></svg>
+                <span>评论</span>
+              </button>
               <div class="social-likers"></div>
             </div>
-            <div class="comments"></div>
+            <p class="comment-preview" hidden></p>
+            <div class="comments" hidden></div>
             <form class="comment-form" hidden>
               <span class="avatar my-avatar"></span>
-              <input class="comment-input" type="text" maxlength="500" placeholder="留言...">
+              <input class="comment-input" type="text" maxlength="500" aria-label="评论" placeholder="写一条评论…">
               <button class="comment-submit" type="submit">发送</button>
             </form>
           </section>
+          <details class="card-tools" name="review-card-tools">
+            <summary aria-label="素材标签" title="素材标签">
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor">
+                <circle cx="4" cy="8" r="1"/><circle cx="8" cy="8" r="1"/><circle cx="12" cy="8" r="1"/>
+              </svg>
+            </summary>
+            <div class="card-tools-content">
+              <div class="tag-row">
+                <div class="review-tags"></div>
+                <details class="tag-editor">
+                  <summary>＋ 标签</summary>
+                  <form class="tag-form">
+                    <input class="tag-input" type="text" maxlength="120" aria-label="标签" placeholder="多个标签用逗号分隔">
+                    <button class="tag-submit" type="submit">添加</button>
+                  </form>
+                </details>
+              </div>
+            </div>
+          </details>
         </div>
       </article>
     </template>
+    <script src="project-scopes.js"></script>
     <script src="likes.js"></script>
   </body>
 </html>

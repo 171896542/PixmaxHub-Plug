@@ -9,9 +9,9 @@ Deno.test("keeps Review Board focus compatible with Pixmax canvas boot", async (
   if (bridge.includes("maybeRememberFlowController") || bridge.includes("flowControllers")) {
     throw new Error("Review Board focus must not scan every Pixmax Map insertion for flow internals");
   }
-  if (!bridge.includes("if (internals.workspaceController) restoreMapSet();")
-    || !bridge.includes("window.setTimeout(restoreMapSet, 15000);")) {
-    throw new Error("The legacy collaboration probe must restore Map.set promptly");
+  const startup = bridge.slice(0, bridge.indexOf("  const NODE_SELECTOR"));
+  if (/Map\.prototype\.set\s*=(?!=)|window\.WebSocket\s*=(?!=)/.test(startup)) {
+    throw new Error("The bridge must leave Pixmax's global Map and WebSocket methods intact at startup");
   }
   if (!content.includes("async function focusNodeFromUrl()")
     || content.includes('requestBridge("set-flow-viewport"')) {

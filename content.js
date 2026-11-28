@@ -17,62 +17,42 @@
   const PROMPT_EDITOR_CLASS = "pixmax-canvas-cloner-prompt-editor";
   const PROMPT_TOOLS_HOST_CLASS = "pixmax-canvas-cloner-prompt-tools-host";
   const STYLE_ID = "pixmax-canvas-cloner-style";
-  const OFFICIAL_FOCUS_STYLE_ID = "collab-remote-focus-styles";
-  const LIVE_FOCUS_STYLE_ID = "pixmax-canvas-cloner-live-focus-colors";
-  const LIVE_SELECTION_STYLE_ID = "pixmax-canvas-cloner-live-selection-color";
-  const STYLE_VERSION = "1.4.35";
+  const STYLE_VERSION = "1.4.36";
   const TOAST_ID = "pixmax-canvas-cloner-toast";
-  const LIVE_TOGGLE_ID = "pixmax-canvas-cloner-live-toggle";
   const OPEN_LIKES_BUTTON_ID = "pixmax-canvas-cloner-open-likes";
-  const PERFORMANCE_BUTTON_ID = "pixmax-canvas-cloner-performance-toggle";
+  const CONNECTION_LINES_BUTTON_ID = "pixmax-canvas-cloner-connection-lines";
+  const CONNECTION_LINES_SWITCH = [
+    'button[role="switch"][aria-label="画布连接线显示"]',
+    'button[role="switch"][aria-label="Show canvas connection lines"]'
+  ].join(", ");
+  const CLOSE_PREFERENCES = 'button[aria-label="关闭偏好管理"], button[aria-label="Close preferences"]';
   const VIDEO_HISTORY_BUTTON_ID = "pixmax-canvas-cloner-video-history-button";
   const VIDEO_HISTORY_PANEL_ID = "pixmax-canvas-cloner-video-history-panel";
   const FOCUS_COMPLETE_EVENT = "pixmax-canvas-cloner:focus-complete";
-  const LIVE_CURSOR_LAYER_ID = "pixmax-canvas-cloner-live-cursors";
-  const LIKES_STORAGE_KEY = "pixmaxLikedItems";
-  const PERFORMANCE_MODE_STORAGE_KEY = "pixmaxCanvasPerformanceMode";
   const VIDEO_HISTORY_STORAGE_KEY = "pixmaxCanvasVideoHistory";
   const VIDEO_HISTORY_PAGE_SIZE = 10;
   const WATCHED_VIDEO_STORAGE_KEY = "pixmaxWatchedVideoKeys";
   const WATCHED_VIDEO_CANVAS_BASELINES_KEY = "pixmaxWatchedVideoCanvasBaselines";
   const KNOWN_VIDEO_CANVAS_MODEL_KEY = "pixmaxKnownVideoCanvasModelAt";
-  const LIVE_IDENTITY_STORAGE_KEY = "pixmaxHubLiveIdentity";
   const UPDATE_CHECK_STORAGE_KEY = "pixmaxHubUpdateReminder";
-  const DEFAULT_GITHUB_UPDATE_URL = "https://github.com/171896542/PixmaxHub-Plug/tree/main";
+const DEFAULT_GITHUB_UPDATE_URL = "https://github.com/SOKIMI/PixmaxHub-Plug/tree/main";
   const UPDATE_REMINDER_INTERVAL_MS = 6 * 60 * 60 * 1000;
   const DEFAULT_LIKE_COLOR = "#ff3864";
-  const LIVE_CURSOR_SEND_INTERVAL_MS = 45;
-  const LIVE_FOCUS_SEND_INTERVAL_MS = 120;
-  const LIVE_REMOTE_CURSOR_TTL_MS = 2600;
-  const LIVE_FOCUS_HEARTBEAT_MS = 1800;
-  const LIVE_REMOTE_FOCUS_STALE_MS = 45000;
-  const LIVE_REVISION_POLL_INTERVAL_MS = 300;
-  const LIVE_SYNC_TRIGGER_INTERVAL_MS = 120;
-  const LIVE_REVISION_CHECK_DELAY_MS = 180;
-  const LIVE_REMOTE_BROADCAST_PULL_DELAY_MS = 20;
-  const LIVE_REMOTE_ACTIVITY_GRACE_MS = 2500;
-  const LIVE_FALLBACK_COLORS = [
-    "#ff3864",
-    "#ffd500",
-    "#4ce2f3",
-    "#6d7cff",
-    "#35d07f",
-    "#ff8a3d",
-    "#b85cff",
-    "#ff66b3"
-  ];
   const SHARED_OPTIONS_DEFAULTS = {
-    sharedLikesEnabled: true,
+    sharedLikesCanvasUrl: "",
     sharedLikesFileUuid: "",
     sharedLikesOwnerName: "",
     sharedLikesColor: DEFAULT_LIKE_COLOR,
-    liveCollabEnabled: true
+    sharedLikesProjects: [],
+    sharedLikesProjectPreferences: {}
   };
   const requests = new Map();
   const extensionRequests = new Map();
   const pendingToolbarRoots = new Set();
   const pendingPromptToolRoots = new Set();
   const pendingUnwatchedVideoRoots = new Set();
+  let likedWorkspaceId = PixmaxProjectScopes.extractWorkspaceId(location.href);
+  let likedStateRequest = 0;
   let likedKeys = new Set();
   let ownLikedKeys = new Set();
   let likedColors = new Map();
@@ -110,70 +90,9 @@
   let videoHistoryActivePlayer = null;
   let videoHistoryPositionScheduled = false;
   let officialViewportPersistTimers = new Set();
-  let performanceModeEnabled = false;
-  let performanceUpdateScheduled = false;
-  let performanceUpdateTimer = 0;
-  let performanceRefreshInterval = 0;
-  let performanceInteractionTimer = 0;
-  let performancePointerDownInFlow = false;
-  let performanceCanvasIsMoving = false;
-  let canvasNodeDragActive = false;
-  let performanceCacheDirty = true;
-  let performanceNodesCache = [];
-  let performanceEdgesCache = [];
-  let performanceEdgeEndpoints = new WeakMap();
-  let performanceNodeRects = new WeakMap();
-  let performanceSelectedNodeIds = new Set();
-  let performanceLastSignature = "";
-  let performanceLastEdgeSignature = "";
+  let togglingConnectionLines = false;
   let toastTimer = 0;
   let lastContextMenuPoint = null;
-  let liveReconnectTimer = 0;
-  let liveRevisionTimer = 0;
-  let liveCursorCleanupTimer = 0;
-  let liveFocusBroadcastTimer = 0;
-  let liveSyncTriggerTimer = 0;
-  let liveSocket = null;
-  let liveSocketReconnectAttempt = 0;
-  let liveSocketStatus = "idle";
-  let liveSocketLastError = "";
-  let liveSocketLastOpenAt = 0;
-  let liveSocketLastMessageAt = 0;
-  let liveSocketLastSentAt = 0;
-  let liveLastCursorSentAt = 0;
-  let liveLastFocusBroadcastAt = 0;
-  let liveLastFocusHeartbeatAt = 0;
-  let liveLastFocusSignature = "";
-  let liveLastSyncTriggeredAt = 0;
-  let liveLastLocalActivityAt = 0;
-  let liveRemoteActivityUntil = 0;
-  let liveLastKnownRevision = null;
-  let liveOfficialFileUuid = "";
-  let liveLastRawMessage = null;
-  let liveLastIncomingPayload = null;
-  let liveLastDroppedPayload = null;
-  let liveLastSentPayload = null;
-  let liveLastProfileBroadcastKey = "";
-  let liveLastProfileBroadcastAt = 0;
-  let liveOfficialClientId = "";
-  let liveOfficialUserId = "";
-  let liveSyncInFlight = false;
-  let liveSyncQueued = false;
-  let liveOptions = null;
-  let liveOfficialSyncAvailable = false;
-  let liveOfficialSyncWarned = false;
-  let livePresencePeerCount = 1;
-  let liveDomPeerCount = 1;
-  let liveMultiUserSyncNotified = false;
-  let liveConnectionKey = "";
-  let liveSessionId = "";
-  let livePresenceAppearanceScheduled = false;
-  const livePendingNodeIds = new Set();
-  const liveRemoteCursors = new Map();
-  const liveRemoteFocuses = new Map();
-  const livePeerProfiles = new Map();
-  let liveFocusSessions = [];
-
   function createRequestId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
@@ -216,11 +135,6 @@
       return;
     }
 
-    if (event.data.notification === "official-presence-message") {
-      handleLiveSocketMessage(JSON.stringify(event.data.payload || {}));
-      return;
-    }
-
     const pending = requests.get(event.data.requestId);
     if (!pending) return;
 
@@ -228,43 +142,6 @@
     requests.delete(event.data.requestId);
     if (event.data.ok) pending.resolve(event.data.payload);
     else pending.reject(new Error(event.data.payload?.error ?? "操作失败。"));
-  });
-
-  window.addEventListener("pixmax-canvas-cloner:live-debug", () => {
-    window.dispatchEvent(
-      new CustomEvent("pixmax-canvas-cloner:live-debug-response", {
-        detail: JSON.stringify({
-          enabled: Boolean(liveOptions?.enabled),
-          fileUuid: liveOptions?.fileUuid || "",
-          ownerName: liveOptions?.ownerName || "",
-          ownerNameSource: liveOptions?.ownerNameSource || "",
-          officialClientId: liveOfficialClientId,
-          officialUserId: liveOfficialUserId,
-          connectionKey: liveConnectionKey,
-          sessionId: liveSessionId,
-          socketReadyState: liveSocket?.readyState ?? null,
-          socketStatus: liveSocketStatus,
-          socketLastError: liveSocketLastError,
-          socketLastOpenAt: liveSocketLastOpenAt,
-          socketLastMessageAt: liveSocketLastMessageAt,
-          socketLastSentAt: liveSocketLastSentAt,
-          sideRoom: getLiveSideRoom(),
-          officialFileUuid: liveOfficialFileUuid,
-          acceptedFileUuids: [...getLiveAcceptedFileUuids()],
-          lastSentPayload: liveLastSentPayload,
-          lastRawMessage: liveLastRawMessage,
-          lastIncomingPayload: liveLastIncomingPayload,
-          lastDroppedPayload: liveLastDroppedPayload,
-          peerProfiles: [...livePeerProfiles.values()],
-          focusSessions: liveFocusSessions,
-          remoteCursorCount: liveRemoteCursors.size,
-          remoteActivityUntil: liveRemoteActivityUntil,
-          peerCount: livePresencePeerCount,
-          domPeerCount: liveDomPeerCount,
-          officialSyncAvailable: liveOfficialSyncAvailable
-        })
-      })
-    );
   });
 
   window.addEventListener(EXTENSION_RESPONSE_EVENT, (event) => {
@@ -514,94 +391,19 @@
         background: #211c10f5;
         color: #f8d66d;
       }
-      #${LIVE_TOGGLE_ID} {
-        position: fixed;
-        right: 22px;
-        bottom: 74px;
-        z-index: 2147483646;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        height: 34px;
-        border: 1px solid #3f4248;
-        border-radius: 8px;
-        padding: 0 10px;
-        background: #141416f2;
-        color: #a9adb5;
-        box-shadow: 0 10px 30px #0006;
-        cursor: pointer;
-        font: 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      }
-      #${LIVE_TOGGLE_ID}[data-active="true"] {
-        border-color: #75e9f4;
-        color: #75e9f4;
-      }
-      #${LIVE_TOGGLE_ID}::before {
-        content: "";
-        width: 8px;
-        height: 8px;
-        border-radius: 999px;
-        background: #777;
-      }
-      #${LIVE_TOGGLE_ID}[data-active="true"]::before {
-        background: #75e9f4;
-        box-shadow: 0 0 0 4px rgb(117 233 244 / 18%);
-      }
-      #${LIVE_CURSOR_LAYER_ID} {
-        position: fixed;
-        inset: 0;
-        z-index: 2147483645;
-        pointer-events: none;
-      }
-      .pixmax-canvas-cloner-live-cursor {
-        position: absolute;
-        left: 0;
-        top: 0;
-        display: flex;
-        align-items: flex-start;
-        gap: 4px;
-        opacity: 1;
-        transform: translate3d(var(--pixmax-live-x, -9999px), var(--pixmax-live-y, -9999px), 0);
-        transition: transform 70ms linear, opacity 180ms ease;
-        will-change: transform, opacity;
-      }
-      .pixmax-canvas-cloner-live-cursor[data-stale="true"] {
-        opacity: 0;
-      }
-      .pixmax-canvas-cloner-live-cursor-icon {
-        width: 0;
-        height: 0;
-        border-top: 15px solid var(--pixmax-live-color, #75e9f4);
-        border-right: 10px solid transparent;
-        filter: drop-shadow(0 2px 5px rgb(0 0 0 / 65%));
-      }
-      .pixmax-canvas-cloner-live-cursor-name {
-        margin-top: 10px;
-        max-width: 160px;
-        border: 1px solid rgb(255 255 255 / 20%);
-        border-radius: 7px;
-        padding: 4px 7px;
-        background: color-mix(in srgb, var(--pixmax-live-color, #75e9f4) 22%, #111 78%);
-        color: #fff;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        box-shadow: 0 6px 16px rgb(0 0 0 / 45%);
-        font: 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      }
       #${OPEN_LIKES_BUTTON_ID} {
         cursor: pointer;
       }
-      #${PERFORMANCE_BUTTON_ID},
+      #${CONNECTION_LINES_BUTTON_ID},
       #${OPEN_LIKES_BUTTON_ID} {
         cursor: pointer;
       }
-      #${PERFORMANCE_BUTTON_ID}[data-active="true"] {
+      #${CONNECTION_LINES_BUTTON_ID}[data-active="true"] {
         border-color: #75e9f4 !important;
         color: #75e9f4 !important;
         box-shadow: 0 0 0 1px rgb(117 233 244 / 25%), 0 10px 30px rgb(0 0 0 / 35%);
       }
-      #${PERFORMANCE_BUTTON_ID} svg,
+      #${CONNECTION_LINES_BUTTON_ID} svg,
       #${OPEN_LIKES_BUTTON_ID} svg {
         fill: none;
         color: inherit;
@@ -611,39 +413,10 @@
         stroke-linejoin: round;
         stroke-width: 1.75;
       }
-      #${PERFORMANCE_BUTTON_ID} svg:not([class]),
+      #${CONNECTION_LINES_BUTTON_ID} svg:not([class]),
       #${OPEN_LIKES_BUTTON_ID} svg:not([class]) {
         width: 24px;
         height: 24px;
-      }
-      html.pixmax-canvas-cloner-performance-mode .svelte-flow__edge[aria-label] {
-        display: none !important;
-        pointer-events: none !important;
-      }
-      html.pixmax-canvas-cloner-performance-mode .svelte-flow__edge[aria-label].pixmax-canvas-cloner-perf-visible-edge {
-        display: inline !important;
-        pointer-events: auto !important;
-      }
-      html.pixmax-canvas-cloner-performance-mode.pixmax-canvas-cloner-node-dragging .svelte-flow__edge[aria-label].pixmax-canvas-cloner-perf-visible-edge {
-        display: none !important;
-        pointer-events: none !important;
-      }
-      html.pixmax-canvas-cloner-performance-mode ${NODE_SELECTOR}.pixmax-canvas-cloner-perf-offscreen-node {
-        display: block !important;
-        opacity: 1 !important;
-        visibility: visible !important;
-        content-visibility: visible !important;
-        contain: none !important;
-      }
-      html.pixmax-canvas-cloner-performance-mode ${NODE_SELECTOR}.pixmax-canvas-cloner-perf-onscreen-node,
-      html.pixmax-canvas-cloner-performance-mode ${NODE_SELECTOR}.selected,
-      html.pixmax-canvas-cloner-performance-mode ${NODE_SELECTOR}[aria-selected="true"],
-      html.pixmax-canvas-cloner-performance-mode ${NODE_SELECTOR}[data-selected="true"] {
-        display: block !important;
-        opacity: 1 !important;
-        visibility: visible !important;
-        content-visibility: visible !important;
-        contain: none !important;
       }
       #${VIDEO_HISTORY_BUTTON_ID} {
         display: inline-flex;
@@ -872,40 +645,37 @@
   }
 
   function ensureTopActionButtons() {
-    const target = findCopyShareButton();
+    const workspaceId = PixmaxProjectScopes.extractWorkspaceId(location.href);
+    const target = workspaceId ? findCopyShareButton() : null;
     if (!target?.parentElement) {
       document.getElementById(OPEN_LIKES_BUTTON_ID)?.remove();
-      document.getElementById(PERFORMANCE_BUTTON_ID)?.remove();
+      document.getElementById(CONNECTION_LINES_BUTTON_ID)?.remove();
       return;
     }
 
     const sourceClass = target.getAttribute("class") || "";
-    let performanceButton = document.getElementById(PERFORMANCE_BUTTON_ID);
-    if (!performanceButton || performanceButton.dataset.pixmaxSourceClass !== sourceClass) {
-      performanceButton?.remove();
-      performanceButton = createPerformanceButton(target, sourceClass);
+    let connectionLinesButton = document.getElementById(CONNECTION_LINES_BUTTON_ID);
+    if (!connectionLinesButton || connectionLinesButton.dataset.pixmaxSourceClass !== sourceClass) {
+      connectionLinesButton?.remove();
+      connectionLinesButton = createConnectionLinesButton(target, sourceClass);
     }
     let likesButton = document.getElementById(OPEN_LIKES_BUTTON_ID);
     if (!likesButton || likesButton.dataset.pixmaxSourceClass !== sourceClass) {
       likesButton?.remove();
       likesButton = createOpenLikesButton(target, sourceClass);
     }
-    updatePerformanceButton();
+    updateConnectionLinesButton(connectionLinesButton);
     if (likesButton.nextElementSibling !== target) {
       target.parentElement.insertBefore(likesButton, target);
     }
-    if (performanceButton.nextElementSibling !== likesButton) {
-      target.parentElement.insertBefore(performanceButton, likesButton);
+    if (connectionLinesButton.nextElementSibling !== likesButton) {
+      target.parentElement.insertBefore(connectionLinesButton, likesButton);
     }
   }
 
-  function ensureOpenLikesButton() {
-    ensureTopActionButtons();
-  }
-
-  function createPerformanceButton(target, sourceClass) {
+  function createConnectionLinesButton(target, sourceClass) {
     const button = target.cloneNode(false);
-    button.id = PERFORMANCE_BUTTON_ID;
+    button.id = CONNECTION_LINES_BUTTON_ID;
     button.dataset.pixmaxSourceClass = sourceClass || "";
     if (button instanceof HTMLButtonElement) button.type = "button";
     button.removeAttribute("href");
@@ -914,13 +684,12 @@
     button.removeAttribute("disabled");
     button.removeAttribute("aria-disabled");
     button.querySelectorAll?.("[id]").forEach((element) => element.removeAttribute("id"));
-    button.title = "开启画布性能模式：隐藏非选中连线和离屏节点";
-    button.setAttribute("aria-label", "开启画布性能模式");
-    button.innerHTML = createPerformanceSvg(target);
+    button.setAttribute("aria-keyshortcuts", "Alt+Shift+L");
+    button.innerHTML = createConnectionLinesSvg(target);
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      setPerformanceModeEnabled(!performanceModeEnabled, { persist: true, toast: true });
+      toggleNativeConnectionLines();
     });
     return button;
   }
@@ -942,14 +711,14 @@
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      requestExtension("open-review-board", {}, 5000).catch((error) => {
-        showToast(error.message || "无法打开 Review Board。", true);
-      });
+      const workspaceId = PixmaxProjectScopes.extractWorkspaceId(location.href);
+      requestExtension("open-review-board", { workspaceId }, 5000)
+        .catch((error) => showToast(error.message || "无法打开 Review Board。", true));
     });
     return button;
   }
 
-  function createPerformanceSvg(target) {
+  function createConnectionLinesSvg(target) {
     const nativeSvgClass = target.querySelector?.("svg")?.getAttribute("class") || "";
     const classAttribute = nativeSvgClass ? ` class="${escapeHtmlAttribute(nativeSvgClass)}"` : "";
     return `
@@ -969,318 +738,112 @@
     `;
   }
 
-  function updatePerformanceButton() {
-    const button = document.getElementById(PERFORMANCE_BUTTON_ID);
+  function updateConnectionLinesButton(button = document.getElementById(CONNECTION_LINES_BUTTON_ID)) {
     if (!button) return;
-    button.dataset.active = performanceModeEnabled ? "true" : "false";
-    button.title = performanceModeEnabled
-      ? "关闭画布性能模式"
-      : "开启画布性能模式：隐藏非选中连线和离屏节点";
-    button.setAttribute(
-      "aria-label",
-      performanceModeEnabled ? "关闭画布性能模式" : "开启画布性能模式"
-    );
+    const hidden = Boolean(document.querySelector(".svelte-flow.workflow-edges-on-selection"));
+    const label = hidden ? "显示画布连线" : "隐藏画布连线";
+    button.dataset.active = String(hidden);
+    button.setAttribute("aria-pressed", String(hidden));
+    button.setAttribute("aria-label", label);
+    button.title = `${label}（Alt + Shift + L）`;
   }
 
-  function setPerformanceModeEnabled(enabled, options = {}) {
-    performanceModeEnabled = Boolean(enabled);
-    document.documentElement.classList.toggle(
-      "pixmax-canvas-cloner-performance-mode",
-      performanceModeEnabled
-    );
-    updatePerformanceButton();
-    if (performanceModeEnabled) {
-      startPerformanceMode();
-      schedulePerformanceUpdate(0);
-    } else {
-      stopPerformanceMode();
-      clearPerformanceModeMarks();
-    }
-    if (options.persist) {
-      storageSet({ [PERFORMANCE_MODE_STORAGE_KEY]: performanceModeEnabled }).catch(() => {});
-    }
-    if (options.toast) {
-      showToast(performanceModeEnabled ? "画布性能模式已开启。" : "画布性能模式已关闭。");
-    }
+  function handleConnectionLinesShortcut(event) {
+    if (event.code !== "KeyL" || !event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey ||
+        event.repeat || event.isComposing || event.defaultPrevented ||
+        !PixmaxProjectScopes.extractWorkspaceId(location.href) || !document.querySelector(".svelte-flow")) return;
+    const target = event.composedPath()[0];
+    if (target instanceof HTMLElement &&
+        (target.isContentEditable || target.closest("input, textarea, select, [role='textbox']"))) return;
+    event.preventDefault();
+    toggleNativeConnectionLines();
   }
 
-  async function loadPerformanceModeSetting() {
+  async function toggleNativeConnectionLines() {
+    if (togglingConnectionLines || !PixmaxProjectScopes.extractWorkspaceId(location.href)) return;
+    togglingConnectionLines = true;
+    const route = location.pathname;
+    let openedPreferences = false;
+    let openedMenu;
     try {
-      const result = await storageGet({ [PERFORMANCE_MODE_STORAGE_KEY]: false });
-      setPerformanceModeEnabled(Boolean(result[PERFORMANCE_MODE_STORAGE_KEY]), { persist: false });
-    } catch {
-      updatePerformanceButton();
-    }
-  }
-
-  function startPerformanceMode() {
-    if (performanceRefreshInterval) return;
-    performanceNodeRects = new WeakMap();
-    markPerformanceCacheDirty();
-    performanceLastSignature = "";
-    performanceLastEdgeSignature = "";
-    clearPerformanceModeMarks();
-    updatePerformanceMode();
-    performanceRefreshInterval = window.setInterval(() => {
-      updatePerformanceMode();
-    }, 100);
-  }
-
-  function stopPerformanceMode() {
-    performanceNodeRects = new WeakMap();
-    performanceNodesCache = [];
-    performanceEdgesCache = [];
-    performanceEdgeEndpoints = new WeakMap();
-    performanceCacheDirty = true;
-    performanceSelectedNodeIds = new Set();
-    performanceLastSignature = "";
-    performanceLastEdgeSignature = "";
-    window.clearInterval(performanceRefreshInterval);
-    window.clearTimeout(performanceUpdateTimer);
-    window.clearTimeout(performanceInteractionTimer);
-    performanceRefreshInterval = 0;
-    performanceUpdateTimer = 0;
-    performanceInteractionTimer = 0;
-    performanceUpdateScheduled = false;
-    performancePointerDownInFlow = false;
-    setCanvasNodeDragState(false);
-    setPerformanceMovingState(false);
-    setPerformanceCompactState(false);
-  }
-
-  function clearPerformanceModeMarks() {
-    for (const edge of document.querySelectorAll(".pixmax-canvas-cloner-perf-visible-edge")) {
-      edge.classList.remove("pixmax-canvas-cloner-perf-visible-edge");
-    }
-    for (const media of document.querySelectorAll(
-      ".pixmax-canvas-cloner-perf-offscreen-media, .pixmax-canvas-cloner-perf-onscreen-media"
-    )) {
-      media.classList.remove(
-        "pixmax-canvas-cloner-perf-offscreen-media",
-        "pixmax-canvas-cloner-perf-onscreen-media"
-      );
-    }
-    for (const node of document.querySelectorAll(
-      ".pixmax-canvas-cloner-perf-offscreen-node, .pixmax-canvas-cloner-perf-onscreen-node"
-    )) {
-      node.classList.remove(
-        "pixmax-canvas-cloner-perf-offscreen-node",
-        "pixmax-canvas-cloner-perf-onscreen-node"
-      );
-    }
-  }
-
-  function markPerformanceCacheDirty() {
-    performanceCacheDirty = true;
-    performanceLastSignature = "";
-    performanceLastEdgeSignature = "";
-  }
-
-  function refreshPerformanceCaches() {
-    if (!performanceCacheDirty) return;
-    performanceNodesCache = [...document.querySelectorAll(NODE_SELECTOR)];
-    performanceEdgesCache = [...document.querySelectorAll(".svelte-flow__edge[aria-label]")];
-    performanceEdgeEndpoints = new WeakMap();
-    performanceCacheDirty = false;
-  }
-
-  function schedulePerformanceUpdate(delay = 80) {
-    if (!performanceModeEnabled) return;
-    if (performanceUpdateScheduled) return;
-    performanceUpdateScheduled = true;
-    window.clearTimeout(performanceUpdateTimer);
-    performanceUpdateTimer = window.setTimeout(() => {
-      window.requestAnimationFrame(updatePerformanceMode);
-    }, delay);
-  }
-
-  function markPerformanceInteraction(duration = 260) {
-    if (!performanceModeEnabled) return;
-    setPerformanceMovingState(true);
-    schedulePerformanceUpdate(90);
-    window.clearTimeout(performanceInteractionTimer);
-    performanceInteractionTimer = window.setTimeout(() => {
-      setPerformanceMovingState(false);
-      performanceLastSignature = "";
-      performanceLastEdgeSignature = "";
-      schedulePerformanceUpdate(0);
-    }, duration);
-  }
-
-  function setPerformanceMovingState(moving) {
-    performanceCanvasIsMoving = Boolean(moving);
-    document.documentElement.classList.toggle(
-      "pixmax-canvas-cloner-performance-moving",
-      performanceCanvasIsMoving
-    );
-  }
-
-  function setCanvasNodeDragState(dragging) {
-    canvasNodeDragActive = Boolean(dragging);
-    document.documentElement.classList.toggle(
-      "pixmax-canvas-cloner-node-dragging",
-      canvasNodeDragActive
-    );
-  }
-
-  function setPerformanceCompactState(compact) {
-    document.documentElement.classList.toggle(
-      "pixmax-canvas-cloner-performance-compact",
-      Boolean(compact)
-    );
-  }
-
-  function isPerformanceFlowEvent(event) {
-    const target = event?.target;
-    if (!(target instanceof Element)) return false;
-    if (!target.closest(".svelte-flow")) return false;
-    if (target.closest(`#${PERFORMANCE_BUTTON_ID}, #${OPEN_LIKES_BUTTON_ID}, .${ACTIONS_CLASS}, .${CONTEXT_PASTE_CLASS}, ${TOOLBAR_SELECTOR}`)) {
-      return false;
-    }
-    return true;
-  }
-
-  function handlePerformancePointerDown(event) {
-    const flowEvent = isPerformanceFlowEvent(event);
-    if (flowEvent) cancelPendingOfficialWorkflowViewportPersist();
-    const target = event?.target;
-    setCanvasNodeDragState(Boolean(flowEvent && target instanceof Element && target.closest(NODE_SELECTOR)));
-    performancePointerDownInFlow = Boolean(performanceModeEnabled && flowEvent);
-    if (performancePointerDownInFlow) markPerformanceInteraction(360);
-  }
-
-  function handlePerformancePointerMove(event) {
-    if (!performancePointerDownInFlow || !(event.buttons & 1)) return;
-    markPerformanceInteraction(220);
-  }
-
-  function handlePerformancePointerUp() {
-    const wasNodeDragActive = canvasNodeDragActive;
-    setCanvasNodeDragState(false);
-    performancePointerDownInFlow = false;
-    if (performanceModeEnabled) {
-      markPerformanceInteraction(180);
-      if (wasNodeDragActive) {
-        performanceLastEdgeSignature = "";
+      let control = document.querySelector(CONNECTION_LINES_SWITCH);
+      if (!control) {
+        let entry = findPreferencesEntry();
+        if (!entry) {
+          const avatar = getTopActionCandidates().find((candidate) =>
+            candidate.matches('button[aria-haspopup="menu"]:has(> span.rounded-full.h-10)')
+          );
+          if (!avatar) throw new Error("没有找到 Pixmax 的偏好管理入口。");
+          if (avatar.getAttribute("aria-expanded") !== "true") {
+            avatar.click();
+            openedMenu = avatar;
+          }
+          entry = await waitForPreferenceControl(findPreferencesEntry);
+        }
+        if (location.pathname !== route) return;
+        if (!entry) throw new Error("没有找到 Pixmax 的偏好管理入口。");
+        entry.click();
+        openedPreferences = true;
+        control = await waitForPreferenceControl(() => document.querySelector(CONNECTION_LINES_SWITCH));
       }
-      schedulePerformanceUpdate(0);
-    }
-    if (wasNodeDragActive && liveOptions?.enabled) {
-      if (livePendingNodeIds.size || liveSyncQueued) scheduleLiveOfficialSync();
-      scheduleLiveRevisionCheck("node-drag-end");
-    }
-  }
-
-  function handlePerformanceWheel(event) {
-    if (!isPerformanceFlowEvent(event)) return;
-    cancelPendingOfficialWorkflowViewportPersist();
-    markPerformanceInteraction(320);
-  }
-
-  function updatePerformanceMode() {
-    performanceUpdateScheduled = false;
-    if (!performanceModeEnabled) return;
-    refreshPerformanceCaches();
-    const viewport = getPerformanceViewport();
-    setPerformanceCompactState(false);
-    const selectedIds = new Set(getSelectedLiveNodeIds());
-    const selectedSignature = [...selectedIds].join("|");
-    const signature = [
-      Math.round(viewport.x),
-      Math.round(viewport.y),
-      viewport.zoom.toFixed(3),
-      selectedSignature,
-      performanceNodesCache.length,
-      performanceEdgesCache.length
-    ].join("|");
-    if (signature === performanceLastSignature) return;
-    performanceLastSignature = signature;
-    performanceSelectedNodeIds = selectedIds;
-    const edgeSignature = `${selectedSignature}|${performanceEdgesCache.length}`;
-    if (edgeSignature !== performanceLastEdgeSignature) {
-      performanceLastEdgeSignature = edgeSignature;
-      updatePerformanceEdges(selectedIds);
-    }
-    updatePerformanceNodes(viewport, selectedIds);
-  }
-
-  function updatePerformanceEdges(selectedIds = new Set(getSelectedLiveNodeIds())) {
-    refreshPerformanceCaches();
-    for (const edge of performanceEdgesCache) {
-      const endpoints = getEdgeEndpoints(edge);
-      const visible = Boolean(
-        endpoints &&
-          selectedIds.size &&
-          (selectedIds.has(endpoints.source) || selectedIds.has(endpoints.target))
+      if (location.pathname !== route) return;
+      const previous = control?.getAttribute("aria-checked");
+      if (!control || control.disabled || (previous !== "true" && previous !== "false")) {
+        throw new Error("Pixmax 原生连线开关暂不可用。");
+      }
+      control.click();
+      const changed = await waitForPreferenceControl(() =>
+        control.getAttribute("aria-checked") === (previous === "true" ? "false" : "true")
       );
-      edge.classList.toggle("pixmax-canvas-cloner-perf-visible-edge", visible);
+      if (!changed) throw new Error("Pixmax 未确认连线状态已切换。");
+    } catch (error) {
+      showToast(error.message, true);
+    } finally {
+      if (openedPreferences) document.querySelector(CLOSE_PREFERENCES)?.click();
+      else if (openedMenu?.getAttribute("aria-expanded") === "true") openedMenu.click();
+      togglingConnectionLines = false;
+      updateConnectionLinesButton();
     }
   }
 
-  function getEdgeEndpoints(edge) {
-    const cached = performanceEdgeEndpoints.get(edge);
-    if (cached) return cached;
-    const label = String(edge.getAttribute("aria-label") || "");
-    const match = label.match(/^Edge from\s+(.+?)\s+to\s+(.+)$/);
-    if (!match) return null;
-    const endpoints = {
-      source: match[1].trim(),
-      target: match[2].trim()
-    };
-    performanceEdgeEndpoints.set(edge, endpoints);
-    return endpoints;
+  function findPreferencesEntry() {
+    return [...document.querySelectorAll("button, [role='menuitem']")].find((button) =>
+      ["偏好管理", "Preferences"].includes(button.textContent.trim()) && button.getClientRects().length
+    );
   }
 
-  function updatePerformanceNodes(viewport, selectedIds) {
-    refreshPerformanceCaches();
-    for (const node of performanceNodesCache) {
-      applyPerformanceNodeVisibility(node, true);
+  function waitForPreferenceControl(find) {
+    const found = find();
+    if (found) return Promise.resolve(found);
+    return new Promise((resolve) => {
+      const observer = new MutationObserver(() => {
+        const result = find();
+        if (result) finish(result);
+      });
+      const timer = window.setTimeout(() => finish(null), 1200);
+      function finish(result) {
+        observer.disconnect();
+        window.clearTimeout(timer);
+        resolve(result);
+      }
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["aria-checked", "aria-expanded"]
+      });
+    });
+  }
+
+  function cancelViewportRestoreOnCanvasInteraction(event) {
+    if (event.target instanceof Element && event.target.closest(".svelte-flow")) {
+      cancelPendingOfficialWorkflowViewportPersist();
     }
   }
 
-  function applyPerformanceNodeVisibility(node, visible) {
-    const alreadyVisible = node.classList.contains("pixmax-canvas-cloner-perf-onscreen-node");
-    if (alreadyVisible === visible && node.classList.contains("pixmax-canvas-cloner-perf-offscreen-node") !== visible) {
-      return;
-    }
-    node.classList.toggle("pixmax-canvas-cloner-perf-offscreen-node", !visible);
-    node.classList.toggle("pixmax-canvas-cloner-perf-onscreen-node", visible);
-    for (const media of node.querySelectorAll("img, video, canvas")) {
-      media.classList.toggle("pixmax-canvas-cloner-perf-offscreen-media", !visible);
-      media.classList.toggle("pixmax-canvas-cloner-perf-onscreen-media", visible);
-    }
-  }
-
-  function getPerformanceViewport() {
+  function getCanvasViewport() {
     const viewport = document.querySelector(".svelte-flow__viewport");
     return parseTransformToViewport(viewport?.style?.transform || getComputedStyle(viewport || document.body).transform);
-  }
-
-  function getPerformanceNodeRect(node, viewport) {
-    const cached = performanceNodeRects.get(node);
-    const transform = node.style?.transform || node.getAttribute("style") || "";
-    const position = parseTransformPosition(transform) || cached || getVisibleNodeCanvasRect(node, viewport);
-    const width = Number(cached?.width || node.style?.width?.replace("px", "") || node.offsetWidth || 360) || 360;
-    const height = Number(cached?.height || node.style?.height?.replace("px", "") || node.offsetHeight || 280) || 280;
-    const rect = {
-      height,
-      width,
-      x: Number(position.x) || 0,
-      y: Number(position.y) || 0
-    };
-    performanceNodeRects.set(node, rect);
-    return rect;
-  }
-
-  function getVisibleNodeCanvasRect(node, viewport) {
-    if (node.classList.contains("pixmax-canvas-cloner-perf-offscreen-node")) {
-      return performanceNodeRects.get(node) || { x: 0, y: 0 };
-    }
-    const rect = node.getBoundingClientRect();
-    return {
-      x: (rect.left - viewport.x) / viewport.zoom,
-      y: (rect.top - viewport.y) / viewport.zoom
-    };
   }
 
   function parseTransformToViewport(transform) {
@@ -2095,7 +1658,7 @@
     if (!viewport || !pane) return false;
     const paneRect = pane.getBoundingClientRect();
     if (!paneRect.width || !paneRect.height) return false;
-    const current = getPerformanceViewport();
+    const current = getCanvasViewport();
     const zoom = Math.min(Math.max(Number(targetScale) || current.zoom || 1, 0.7), 1.6);
     const nextX = paneRect.width / 2 - (rect.x + rect.width / 2) * zoom;
     const nextY = paneRect.height / 2 - (rect.y + rect.height / 2) * zoom;
@@ -2206,8 +1769,8 @@
         if (!(element instanceof HTMLElement)) return false;
         if (
           element.id === OPEN_LIKES_BUTTON_ID ||
-          element.id === PERFORMANCE_BUTTON_ID ||
-          element.closest(`#${OPEN_LIKES_BUTTON_ID}, #${PERFORMANCE_BUTTON_ID}`)
+          element.id === CONNECTION_LINES_BUTTON_ID ||
+          element.closest(`#${OPEN_LIKES_BUTTON_ID}, #${CONNECTION_LINES_BUTTON_ID}`)
         ) {
           return false;
         }
@@ -2393,32 +1956,25 @@
     });
   }
 
-  function syncStorageSet(values) {
-    return new Promise((resolve, reject) => {
-      const storage = getSyncStorageArea();
-      if (!storage) {
-        reject(new Error("Extension sync storage is unavailable. Refresh Pixmax and try again."));
-        return;
-      }
-
-      storage.set(values, () => {
-        const runtimeError = globalThis.chrome?.runtime?.lastError;
-        if (runtimeError) reject(new Error(runtimeError.message));
-        else resolve();
-      });
-    });
-  }
-
-  async function getSharedLikeOptions() {
+  async function getSharedLikeOptions({ refresh = false } = {}) {
     const options = await syncStorageGet(SHARED_OPTIONS_DEFAULTS);
-    const fileUuid = String(options.sharedLikesFileUuid || "").trim();
-    const ownerName = String(options.sharedLikesOwnerName || "").trim();
+    const scopes = globalThis.PixmaxProjectScopes;
+    const workspaceId = scopes.extractWorkspaceId(location.href);
+    const sourceFileUuid = getCurrentFileUuid();
+    const projects = workspaceId ? await scopes.loadTeamProjects() : [];
+    const currentProject = workspaceId ? scopes.findProject(projects, workspaceId) : null;
+    const project = await scopes.resolveProject(currentProject, options, { refresh });
+    const fileUuid = String(project?.fileUuid || "").trim();
+    const ownerName = String(project?.ownerName || "").trim();
     return {
-      color: normalizeColor(options.sharedLikesColor),
-      enabled: Boolean(options.sharedLikesEnabled && fileUuid && ownerName),
+      canvasIssue: project?.canvasIssue || "",
+      color: normalizeColor(project?.color),
+      ready: Boolean(fileUuid && ownerName),
       fileUuid,
       ownerName,
-      sourceFileUuid: getCurrentFileUuid()
+      projectId: String(project?.id || "").trim(),
+      sourceFileUuid,
+      workspaceId
     };
   }
 
@@ -2568,7 +2124,14 @@
   }
 
   async function refreshWatchedVideoState(options = {}) {
-    if (watchedVideoRefreshPromise) return watchedVideoRefreshPromise;
+    if (watchedVideoRefreshPromise) {
+      try {
+        await watchedVideoRefreshPromise;
+      } catch {
+        // Concurrent callers must also tolerate a failed shared refresh.
+      }
+      return;
+    }
     const refreshAge = Date.now() - watchedVideoLastRefreshAt;
     if (!options.force && videoWatchStateReady && refreshAge < 30000) {
       applyTrackedUnwatchedVideoMarks();
@@ -2582,7 +2145,7 @@
         visibleVideoEntries = collectVideoNodeWatchKeys(document);
         const visibleWatchKeys = [...new Set(visibleVideoEntries.values())];
         watchedVideoOptions = await getSharedLikeOptions();
-        if (watchedVideoOptions.enabled) {
+        if (watchedVideoOptions.ready) {
           const result = await requestBridge(
             "get-watched-video-state",
             { ...watchedVideoOptions, visibleWatchKeys },
@@ -2658,7 +2221,7 @@
     unreadVideoKeys.delete(watchKey);
     applyTrackedUnwatchedVideoMarks();
     updateVideoHistoryUnreadMarks();
-    if (watchedVideoOptions?.enabled) {
+    if (watchedVideoOptions?.ready) {
       requestBridge("mark-video-watched", { ...watchedVideoOptions, watchKey }, 8000)
         .then((result) => {
           if (result?.watchedVideoKeys) {
@@ -2703,7 +2266,7 @@
     }
     applyTrackedUnwatchedVideoMarks();
     updateVideoHistoryUnreadMarks();
-    if (watchedVideoOptions?.enabled) {
+    if (watchedVideoOptions?.ready) {
       requestBridge("mark-videos-discovered", { ...watchedVideoOptions, watchKeys }, 8000)
         .then((result) => {
           if (result?.knownVideoKeys) {
@@ -2752,1228 +2315,9 @@
     }
   }
 
-  function getLiveUserId(ownerName) {
-    if (liveSessionId) return liveSessionId;
-    try {
-      liveSessionId = `pixmax-hub-tab-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      return liveSessionId;
-    } catch {
-      liveSessionId = `pixmax-hub-${ownerName || "user"}-${Math.random().toString(36).slice(2)}`;
-      return liveSessionId;
-    }
-  }
-
-  function getLiveSocketUrl() {
-    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    return `${protocol}//${location.host}/presence/ws`;
-  }
-
-  function getLiveSideRoom() {
-    const fileUuid = getLiveRoomFileUuid();
-    return fileUuid ? `${fileUuid}:pixmax-hub-live` : "";
-  }
-
-  function getLiveRoomFileUuid() {
-    return liveOfficialFileUuid || liveOptions?.fileUuid || getCurrentFileUuid();
-  }
-
-  function getLiveAcceptedFileUuids() {
-    return new Set(
-      [liveOptions?.fileUuid, liveOfficialFileUuid, getCurrentFileUuid()]
-        .map((value) => String(value || "").trim())
-        .filter(Boolean)
-    );
-  }
-
-  function isLivePayloadForThisCanvas(payload) {
-    if (!payload || typeof payload !== "object") return false;
-    const payloadFileUuid = String(payload.fileUuid || payload.roomFileUuid || "").trim();
-    if (!payloadFileUuid) return true;
-    return getLiveAcceptedFileUuids().has(payloadFileUuid);
-  }
-
-  async function getLiveCollabOptions() {
-    const options = await syncStorageGet(SHARED_OPTIONS_DEFAULTS);
-    const fileUuid = getCurrentFileUuid();
-    const configuredOwnerName = String(options.sharedLikesOwnerName || "").trim();
-    const fallbackIdentity = configuredOwnerName ? null : await getFallbackLiveIdentity();
-    const ownerName = configuredOwnerName || fallbackIdentity.ownerName;
-    return {
-      color: configuredOwnerName ? normalizeColor(options.sharedLikesColor) : fallbackIdentity.color,
-      enabled: Boolean(options.liveCollabEnabled && fileUuid && ownerName),
-      fileUuid,
-      ownerName,
-      ownerNameSource: configuredOwnerName ? "configured" : "fallback",
-      rawEnabled: Boolean(options.liveCollabEnabled)
-    };
-  }
-
-  async function getFallbackLiveIdentity() {
-    const values = await storageGet({ [LIVE_IDENTITY_STORAGE_KEY]: null });
-    const existing = values[LIVE_IDENTITY_STORAGE_KEY];
-    if (existing?.ownerName && /^#[0-9a-f]{6}$/i.test(existing.color || "")) {
-      return {
-        ownerName: String(existing.ownerName).slice(0, 40),
-        color: normalizeColor(existing.color)
-      };
-    }
-
-    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-    const color = LIVE_FALLBACK_COLORS[
-      Math.floor(Math.random() * LIVE_FALLBACK_COLORS.length)
-    ];
-    const identity = {
-      ownerName: `协作者 ${suffix}`,
-      color
-    };
-    await storageSet({ [LIVE_IDENTITY_STORAGE_KEY]: identity }).catch(() => {});
-    return identity;
-  }
-
-  function ensureLiveToggle() {
-    let button = document.getElementById(LIVE_TOGGLE_ID);
-    if (button) return button;
-
-    button = document.createElement("button");
-    button.id = LIVE_TOGGLE_ID;
-    button.type = "button";
-    button.title = "开启后显示协同鼠标，并自动监听云端版本变化。名字和颜色在扩展弹窗里设置。";
-    button.addEventListener("click", toggleLiveCollabFromPage);
-    document.body.appendChild(button);
-    return button;
-  }
-
-  function updateLiveToggle() {
-    const button = ensureLiveToggle();
-    const active = Boolean(liveOptions?.enabled);
-    button.dataset.active = active ? "true" : "false";
-    const waitingForPeer = active && !hasConfirmedLiveRemotePeer();
-    button.textContent = active
-      ? waitingForPeer
-        ? "实时协同 等待成员"
-        : "实时协同 开"
-      : "实时协同 关";
-    scheduleOfficialPresenceAppearance();
-  }
-
-  async function toggleLiveCollabFromPage() {
-    try {
-      const nextEnabled = !Boolean(liveOptions?.rawEnabled);
-      await syncStorageSet({ liveCollabEnabled: nextEnabled });
-      showToast(nextEnabled ? "实时协同已开启。" : "实时协同已关闭。");
-      await syncLiveCollabState();
-    } catch (error) {
-      showToast(error.message || String(error), true);
-    }
-  }
-
-  async function syncLiveCollabState() {
-    try {
-      liveOptions = await getLiveCollabOptions();
-      updateLiveToggle();
-      if (liveOptions.enabled) {
-        refreshOfficialLiveSyncStatus();
-        startLiveCollab();
-      }
-      else stopLiveCollab();
-    } catch (error) {
-      stopLiveCollab();
-      showToast(error.message || String(error), true);
-    }
-  }
-
-  function startLiveCollab() {
-    if (!liveOptions?.enabled) return;
-    const nextConnectionKey = `${liveOptions.fileUuid}:${liveOptions.ownerName}:${liveOptions.color}`;
-    if (liveConnectionKey && liveConnectionKey !== nextConnectionKey) {
-      closeLiveSocket();
-      liveLastKnownRevision = null;
-    }
-    liveConnectionKey = nextConnectionKey;
-    liveSessionId = getLiveUserId(liveOptions.ownerName);
-    ensureLiveCursorLayer();
-    connectLiveSocket();
-    document.addEventListener("pointermove", handleLivePointerMove, true);
-    document.addEventListener("pointerleave", handleLivePointerLeave, true);
-    document.addEventListener("pointerup", handleLiveLocalActivity, true);
-    document.addEventListener("click", handleLiveLocalFocusActivity, true);
-    document.addEventListener("keyup", handleLiveLocalFocusActivity, true);
-    document.addEventListener("change", handleLiveLocalActivity, true);
-    document.addEventListener("input", handleLiveLocalActivity, true);
-    configureOfficialPresence();
-    startLiveRevisionPolling();
-    startLiveCursorCleanup();
-    renderLiveSelectionColor();
-  }
-
-  function stopLiveCollab() {
-    document.removeEventListener("pointermove", handleLivePointerMove, true);
-    document.removeEventListener("pointerleave", handleLivePointerLeave, true);
-    document.removeEventListener("pointerup", handleLiveLocalActivity, true);
-    document.removeEventListener("click", handleLiveLocalFocusActivity, true);
-    document.removeEventListener("keyup", handleLiveLocalFocusActivity, true);
-    document.removeEventListener("change", handleLiveLocalActivity, true);
-    document.removeEventListener("input", handleLiveLocalActivity, true);
-    window.clearTimeout(liveReconnectTimer);
-    window.clearTimeout(liveFocusBroadcastTimer);
-    window.clearTimeout(liveSyncTriggerTimer);
-    window.clearInterval(liveRevisionTimer);
-    window.clearInterval(liveCursorCleanupTimer);
-    liveRevisionTimer = 0;
-    liveCursorCleanupTimer = 0;
-    liveConnectionKey = "";
-    liveOfficialFileUuid = "";
-    liveOfficialClientId = "";
-    liveOfficialUserId = "";
-    liveLastRawMessage = null;
-    liveLastIncomingPayload = null;
-    liveLastDroppedPayload = null;
-    liveLastSentPayload = null;
-    liveLastProfileBroadcastKey = "";
-    liveLastProfileBroadcastAt = 0;
-    liveLastFocusBroadcastAt = 0;
-    liveLastFocusHeartbeatAt = 0;
-    liveLastFocusSignature = "";
-    liveLastKnownRevision = null;
-    liveSyncInFlight = false;
-    liveSyncQueued = false;
-    liveRemoteActivityUntil = 0;
-    livePresencePeerCount = 1;
-    liveDomPeerCount = 1;
-    liveMultiUserSyncNotified = false;
-    liveOfficialSyncAvailable = false;
-    liveOfficialSyncWarned = false;
-    livePendingNodeIds.clear();
-    liveRemoteFocuses.clear();
-    livePeerProfiles.clear();
-    liveFocusSessions = [];
-    restoreOfficialFocusColors();
-    renderLiveFocusColors();
-    renderLiveSelectionColor();
-    clearLiveRemoteCursors();
-    updateLiveToggle();
-  }
-
-  function connectLiveSocket() {
-    if (!liveOptions?.enabled) return;
-    if (liveSocket?.readyState === WebSocket.OPEN || liveSocket?.readyState === WebSocket.CONNECTING) return;
-    const room = getLiveSideRoom();
-    if (!room) return;
-
-    closeLiveSocket({ reconnect: false });
-    let socket;
-    try {
-      liveSocketStatus = "connecting";
-      liveSocketLastError = "";
-      socket = new WebSocket(getLiveSocketUrl());
-    } catch {
-      liveSocketStatus = "connect-error";
-      liveSocketLastError = "constructor";
-      scheduleLiveSocketReconnect();
-      return;
-    }
-
-    liveSocket = socket;
-    socket.addEventListener("open", () => {
-      liveSocketStatus = "open";
-      liveSocketLastOpenAt = Date.now();
-      liveSocketReconnectAttempt = 0;
-      socket.send(
-        JSON.stringify({
-          type: "join",
-          room,
-          color: liveOptions.color,
-          profileColor: liveOptions.color,
-          userId: liveSessionId,
-          userName: liveOptions.ownerName
-        })
-      );
-      window.setTimeout(() => broadcastLiveProfile("side-room-open"), 80);
-    });
-    socket.addEventListener("message", (event) => {
-      liveSocketLastMessageAt = Date.now();
-      handleLiveSocketMessage(String(event.data || ""));
-    });
-    socket.addEventListener("close", () => {
-      if (liveSocket === socket) liveSocket = null;
-      liveSocketStatus = "closed";
-      if (!socket.__pixmaxHubLiveClosing) scheduleLiveSocketReconnect();
-    });
-    socket.addEventListener("error", () => {
-      liveSocketStatus = "error";
-      liveSocketLastError = "socket-error";
-      if (!socket.__pixmaxHubLiveClosing) scheduleLiveSocketReconnect();
-    });
-  }
-
-  function scheduleLiveSocketReconnect() {
-    if (!liveOptions?.enabled) return;
-    window.clearTimeout(liveReconnectTimer);
-    const delay = Math.min(3000, 500 + liveSocketReconnectAttempt * 350);
-    liveSocketReconnectAttempt += 1;
-    liveReconnectTimer = window.setTimeout(() => {
-      connectLiveSocket();
-    }, delay);
-  }
-
-  function closeLiveSocket(options = {}) {
-    window.clearTimeout(liveReconnectTimer);
-    if (options.reconnect === false) {
-      liveReconnectTimer = 0;
-    }
-    const socket = liveSocket;
-    liveSocket = null;
-    if (!socket) return;
-    socket.__pixmaxHubLiveClosing = true;
-    socket.onopen = null;
-    socket.onmessage = null;
-    socket.onclose = null;
-    socket.onerror = null;
-    if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-      socket.close();
-    }
-  }
-
-  async function configureOfficialPresence() {
-    if (!liveOptions?.enabled) return;
-    liveSessionId = getLiveUserId(liveOptions.ownerName);
-    try {
-      const status = await requestBridge(
-        "set-live-presence-identity",
-        {
-          color: liveOptions.color,
-          ownerName: liveOptions.ownerName
-        },
-        4000
-      );
-      updateLivePresenceStatus(status);
-      broadcastLiveProfile("official-presence");
-      if (!status?.available && !liveOfficialSyncWarned) {
-        liveOfficialSyncWarned = true;
-        showToast("需要刷新 Pixmax 页面，才能把官方在线用户改成你的名字和颜色。", true, {
-          duration: 5200
-        });
-      }
-      scheduleOfficialPresenceAppearance();
-    } catch {
-      // Presence identity is cosmetic; keep live sync running.
-    }
-  }
-
-  function broadcastLivePayload(payload) {
-    const finalPayload = {
-      ...payload,
-      color: normalizeColor(payload.color || liveOptions?.color),
-      fileUuid: getLiveRoomFileUuid(),
-      officialClientId: liveOfficialClientId,
-      officialUserId: liveOfficialUserId,
-      ownerName: payload.ownerName || liveOptions?.ownerName || "",
-      roomFileUuid: getLiveRoomFileUuid(),
-      urlFileUuid: liveOptions?.fileUuid || "",
-      senderId: liveSessionId,
-      sentAt: Date.now()
-    };
-    liveLastSentPayload = finalPayload;
-    if (liveSocket?.readyState === WebSocket.OPEN) {
-      liveSocket.send(JSON.stringify({ type: "broadcast", payload: finalPayload }));
-      liveSocketLastSentAt = Date.now();
-    } else {
-      connectLiveSocket();
-    }
-    return requestBridge(
-      "broadcast-official-presence",
-      finalPayload,
-      2500
-    ).catch(() => null);
-  }
-
-  function broadcastLiveProfile(reason) {
-    if (!liveOptions?.enabled) return;
-    const profileKey = [
-      liveOptions.ownerName,
-      liveOptions.color,
-      liveOfficialClientId,
-      liveOfficialUserId
-    ].join("|");
-    const now = Date.now();
-    if (
-      reason !== "force" &&
-      profileKey === liveLastProfileBroadcastKey &&
-      now - liveLastProfileBroadcastAt < 1500
-    ) {
-      return;
-    }
-    liveLastProfileBroadcastKey = profileKey;
-    liveLastProfileBroadcastAt = now;
-    rememberLivePeerProfile({
-      color: liveOptions.color,
-      officialClientId: liveOfficialClientId,
-      officialUserId: liveOfficialUserId,
-      ownerName: liveOptions.ownerName,
-      senderId: liveSessionId
-    });
-    broadcastLivePayload({
-      kind: "pixmax-live-profile",
-      reason
-    });
-  }
-
-  function handleLiveSocketMessage(value) {
-    let message;
-    try {
-      message = JSON.parse(String(value || ""));
-    } catch {
-      return;
-    }
-    liveLastRawMessage = message;
-
-    updateLivePresenceStatus(message);
-    if (message.type === "room-session-focus" && Array.isArray(message.sessions)) {
-      liveFocusSessions = message.sessions.filter((session) => session?.nodeId);
-      broadcastLiveProfile("focus-session");
-      renderLiveFocusColors();
-    }
-
-    const payload = message.payload && typeof message.payload === "object"
-      ? message.payload
-      : message.type === "broadcast" && message.data && typeof message.data === "object"
-        ? message.data
-        : String(message.kind || "").startsWith("pixmax-live-")
-          ? message
-        : null;
-    if (!payload || payload.senderId === liveSessionId || !isLivePayloadForThisCanvas(payload)) {
-      if (payload) liveLastDroppedPayload = payload;
-      return;
-    }
-
-    liveLastIncomingPayload = payload;
-    rememberLivePeerProfile(payload);
-    markLiveRemoteActivity();
-
-    if (payload.kind === "pixmax-live-profile") {
-      scheduleOfficialPresenceAppearance();
-      renderLiveFocusColors();
-      return;
-    }
-
-    if (payload.kind === "pixmax-live-cursor") {
-      renderRemoteLiveCursor(payload);
-      return;
-    }
-
-    if (payload.kind === "pixmax-live-cursor-hide") {
-      hideRemoteLiveCursor(payload.senderId);
-      return;
-    }
-
-    if (payload.kind === "pixmax-live-focus") {
-      renderRemoteLiveFocus(payload);
-      return;
-    }
-
-    if (payload.kind === "pixmax-live-revision") {
-      scheduleLiveRevisionCheck("remote-broadcast", payload.revision);
-      return;
-    }
-  }
-
-  function updateLivePresenceStatus(status = {}) {
-    const previousClientId = liveOfficialClientId;
-    const previousUserId = liveOfficialUserId;
-    if (status.clientId) liveOfficialClientId = String(status.clientId || "");
-    if (status.lastJoin?.userId) liveOfficialUserId = String(status.lastJoin.userId || "");
-    if (Array.isArray(status.peers)) {
-      for (const peer of status.peers) {
-        rememberLivePeerProfile(peer);
-        if (
-          liveOfficialClientId &&
-          peer?.clientId === liveOfficialClientId &&
-          peer?.userId &&
-          !liveOfficialUserId
-        ) {
-          liveOfficialUserId = String(peer.userId || "");
-        }
-        if (
-          liveOptions?.ownerName &&
-          String(peer?.userName || "").trim() === liveOptions.ownerName &&
-          peer?.userId &&
-          !liveOfficialUserId
-        ) {
-          liveOfficialUserId = String(peer.userId || "");
-        }
-      }
-    }
-    if (
-      (liveOfficialClientId && liveOfficialClientId !== previousClientId) ||
-      (liveOfficialUserId && liveOfficialUserId !== previousUserId)
-    ) {
-      broadcastLiveProfile("official-id-ready");
-    }
-    const nextPeerCount = Number.isFinite(Number(status.peerCount))
-      ? Math.max(1, Number(status.peerCount))
-      : Array.isArray(status.peers)
-        ? Math.max(1, status.peers.length)
-        : livePresencePeerCount;
-    const hadRemotePeer = hasLiveRemotePeer();
-    livePresencePeerCount = nextPeerCount;
-    const hasRemotePeer = hasLiveRemotePeer();
-    updateLiveToggle();
-    renderLiveFocusColors();
-    if (hasRemotePeer && !hadRemotePeer) {
-      liveMultiUserSyncNotified = true;
-      if (liveSyncQueued || Date.now() - liveLastLocalActivityAt < 15000) {
-        scheduleLiveOfficialSync();
-      }
-      scheduleLiveRevisionCheck("peer-joined");
-    }
-  }
-
-  function hasLiveRemotePeer() {
-    return (
-      hasConfirmedLiveRemotePeer() ||
-      Date.now() < liveRemoteActivityUntil ||
-      liveRemoteCursors.size > 0
-    );
-  }
-
-  function hasConfirmedLiveRemotePeer() {
-    return (
-      livePresencePeerCount >= 2 ||
-      hasCollaborationConflictDialog()
-    );
-  }
-
-  function markLiveRemoteActivity() {
-    const hadRemotePeer = hasLiveRemotePeer();
-    liveRemoteActivityUntil = Date.now() + LIVE_REMOTE_ACTIVITY_GRACE_MS;
-    if (livePresencePeerCount < 2) livePresencePeerCount = 2;
-    updateLiveToggle();
-    if (!hadRemotePeer && (liveSyncQueued || Date.now() - liveLastLocalActivityAt < 15000)) {
-      scheduleLiveOfficialSync();
-    }
-  }
-
-  function rememberLivePeerProfile(profile = {}) {
-    const ownerName = String(profile.ownerName || profile.userName || "").trim();
-    const color = normalizeOptionalColor(profile.color || profile.profileColor);
-    const keys = [
-      profile.senderId && `sender:${profile.senderId}`,
-      profile.officialUserId && `user:${profile.officialUserId}`,
-      profile.userId && `user:${profile.userId}`,
-      profile.officialClientId && `client:${profile.officialClientId}`,
-      profile.clientId && `client:${profile.clientId}`,
-      ownerName && `name:${ownerName}`
-    ].filter(Boolean);
-    if (!keys.length || !ownerName) return;
-
-    const existing =
-      keys.map((key) => livePeerProfiles.get(key)).find(Boolean) || {};
-    const next = {
-      ...existing,
-      color: color || existing.color || "",
-      ownerName,
-      senderId: profile.senderId || existing.senderId || "",
-      officialUserId: profile.officialUserId || profile.userId || existing.officialUserId || "",
-      officialClientId: profile.officialClientId || profile.clientId || existing.officialClientId || ""
-    };
-    for (const key of keys) livePeerProfiles.set(key, next);
-  }
-
-  function getLiveProfileForSession(session = {}) {
-    const keys = [
-      session.userId && `user:${session.userId}`,
-      session.clientId && `client:${session.clientId}`,
-      session.userName && `name:${session.userName}`,
-      session.ownerName && `name:${session.ownerName}`
-    ].filter(Boolean);
-    for (const key of keys) {
-      const profile = livePeerProfiles.get(key);
-      if (profile) return profile;
-    }
-    const remoteProfiles = getLiveDisplayProfiles().filter((profile) => {
-      if (liveSessionId && profile.senderId === liveSessionId) return false;
-      if (liveOfficialClientId && profile.officialClientId === liveOfficialClientId) return false;
-      if (liveOfficialUserId && profile.officialUserId === liveOfficialUserId) return false;
-      return Boolean(profile.color);
-    });
-    if (remoteProfiles.length === 1) return remoteProfiles[0];
-    return null;
-  }
-
-  function getLiveDisplayProfiles() {
-    const profiles = new Map();
-    if (liveOptions?.ownerName) {
-      profiles.set(`own:${liveOptions.ownerName}`, {
-        color: liveOptions.color,
-        ownerName: liveOptions.ownerName,
-        officialClientId: liveOfficialClientId,
-        officialUserId: liveOfficialUserId,
-        senderId: liveSessionId
-      });
-    }
-    for (const profile of livePeerProfiles.values()) {
-      const key =
-        profile.officialUserId ||
-        profile.officialClientId ||
-        profile.senderId ||
-        profile.ownerName;
-      if (key) profiles.set(key, profile);
-    }
-    return [...profiles.values()];
-  }
-
-  function renderLiveFocusColors() {
-    neutralizeOfficialFocusColors();
-    let style = document.getElementById(LIVE_FOCUS_STYLE_ID);
-    const grouped = new Map();
-    for (const entry of liveRemoteFocuses.values()) {
-      if (!entry.nodeIds.length) continue;
-      for (const nodeId of entry.nodeIds) {
-        const colors = grouped.get(nodeId) || [];
-        if (!colors.includes(entry.color)) colors.push(entry.color);
-        grouped.set(nodeId, colors);
-      }
-    }
-    for (const session of liveFocusSessions) {
-      const nodeId = String(session.nodeId || "").trim();
-      if (!nodeId) continue;
-      const profile = getLiveProfileForSession(session);
-      const color = profile?.color;
-      if (!color) continue;
-      const colors = grouped.get(nodeId) || [];
-      if (!colors.includes(color)) colors.push(color);
-      grouped.set(nodeId, colors);
-    }
-
-    if (!grouped.size) {
-      style?.remove();
-      return;
-    }
-
-    if (!style) {
-      style = document.createElement("style");
-      style.id = LIVE_FOCUS_STYLE_ID;
-      document.head.appendChild(style);
-    }
-    if (style.parentNode === document.head) document.head.appendChild(style);
-
-    const rules = [];
-    for (const [nodeId, colors] of grouped) {
-      const escapedNodeId = window.CSS?.escape ? CSS.escape(nodeId) : nodeId.replace(/"/g, '\\"');
-      const shadows = colors
-        .map((color, index) => `0 0 0 ${2 + index * 2}px ${color}`)
-        .join(", ");
-      rules.push(
-        `#app .svelte-flow__node[data-id="${escapedNodeId}"] { box-shadow: ${shadows} !important; border-radius: 12px; }`,
-        `#app .svelte-flow__node[data-id="${escapedNodeId}"] .node-container,
-         #app .svelte-flow__node[data-id="${escapedNodeId}"] [class*="node-container"] {
-          border-color: ${colors[0]} !important;
-          box-shadow: 0 0 0 1px ${colors[0]} !important;
-        }`,
-        `#app .svelte-flow__node[data-id="${escapedNodeId}"] [class*="border"],
-         #app .svelte-flow__node[data-id="${escapedNodeId}"] [style*="border-color"] {
-          border-color: ${colors[0]} !important;
-        }`,
-        `#app .svelte-flow__node[data-id="${escapedNodeId}"]::before {
-          border-color: ${colors[0]} !important;
-          box-shadow: ${shadows} !important;
-        }`
-      );
-    }
-    style.textContent = rules.join("\n");
-  }
-
-  function neutralizeOfficialFocusColors() {
-    if (!liveOptions?.enabled) return;
-    const style = document.getElementById(OFFICIAL_FOCUS_STYLE_ID);
-    if (!style) return;
-    style.dataset.pixmaxHubDisabledFocus = "true";
-    style.disabled = true;
-  }
-
-  function restoreOfficialFocusColors() {
-    const style = document.getElementById(OFFICIAL_FOCUS_STYLE_ID);
-    if (!style || style.dataset.pixmaxHubDisabledFocus !== "true") return;
-    style.disabled = false;
-    delete style.dataset.pixmaxHubDisabledFocus;
-  }
-
-  function renderLiveSelectionColor() {
-    let style = document.getElementById(LIVE_SELECTION_STYLE_ID);
-    if (!liveOptions?.enabled || !liveOptions.color) {
-      style?.remove();
-      return;
-    }
-
-    const color = normalizeColor(liveOptions.color);
-    const [red, green, blue] = hexToRgb(color);
-    const soft = `rgb(${red} ${green} ${blue} / 22%)`;
-    const glow = `rgb(${red} ${green} ${blue} / 46%)`;
-    if (!style) {
-      style = document.createElement("style");
-      style.id = LIVE_SELECTION_STYLE_ID;
-      document.head.appendChild(style);
-    }
-
-    style.textContent = `
-      #app .svelte-flow__node.selected,
-      #app .svelte-flow__node[aria-selected="true"],
-      #app .svelte-flow__node[data-selected="true"] {
-        border-color: ${color} !important;
-        border-radius: 12px !important;
-        box-shadow: 0 0 0 2px ${color}, 0 0 0 6px ${soft} !important;
-      }
-
-      #app .svelte-flow__node.selected .node-container,
-      #app .svelte-flow__node[aria-selected="true"] .node-container,
-      #app .svelte-flow__node[data-selected="true"] .node-container,
-      #app .svelte-flow__node.selected [class*="node-container"],
-      #app .svelte-flow__node[aria-selected="true"] [class*="node-container"],
-      #app .svelte-flow__node[data-selected="true"] [class*="node-container"] {
-        border-color: ${color} !important;
-        box-shadow: 0 0 0 1px ${color}, 0 0 0 5px ${soft} !important;
-      }
-
-      #app .svelte-flow__node.selected [class*="border"],
-      #app .svelte-flow__node[aria-selected="true"] [class*="border"],
-      #app .svelte-flow__node[data-selected="true"] [class*="border"],
-      #app .svelte-flow__node.selected [style*="border-color"],
-      #app .svelte-flow__node[aria-selected="true"] [style*="border-color"],
-      #app .svelte-flow__node[data-selected="true"] [style*="border-color"] {
-        border-color: ${color} !important;
-      }
-
-      #app .svelte-flow__node.selected::before,
-      #app .svelte-flow__node[aria-selected="true"]::before,
-      #app .svelte-flow__node[data-selected="true"]::before {
-        border-color: ${color} !important;
-        box-shadow: 0 0 12px ${glow} !important;
-      }
-    `;
-  }
-
-  function getFlowTransform() {
-    const pane = document.querySelector(".svelte-flow__pane") || document.querySelector(".svelte-flow");
-    const viewport = document.querySelector(".svelte-flow__viewport");
-    if (!pane || !viewport || !window.DOMMatrix) return null;
-
-    const paneRect = pane.getBoundingClientRect();
-    const transform = getComputedStyle(viewport).transform;
-    const matrix = transform && transform !== "none" ? new DOMMatrix(transform) : new DOMMatrix();
-    const scale = matrix.a || 1;
-    return { matrix, paneRect, scale };
-  }
-
-  function screenToFlowPoint(clientX, clientY) {
-    const transform = getFlowTransform();
-    if (!transform) return null;
-    return {
-      x: (clientX - transform.paneRect.left - transform.matrix.e) / transform.scale,
-      y: (clientY - transform.paneRect.top - transform.matrix.f) / transform.scale
-    };
-  }
-
-  function flowToScreenPoint(x, y) {
-    const transform = getFlowTransform();
-    if (!transform) return null;
-    return {
-      x: transform.paneRect.left + transform.matrix.e + x * transform.scale,
-      y: transform.paneRect.top + transform.matrix.f + y * transform.scale
-    };
-  }
-
-  function handleLivePointerMove(event) {
-    if (!liveOptions?.enabled || event.pointerType === "touch") return;
-    broadcastLiveProfile("pointer");
-    scheduleLiveFocusBroadcast("pointer", 80);
-    if (event.buttons && event.target?.closest?.(".svelte-flow")) {
-      markLiveDirtyNodes(event.target);
-      if (canvasNodeDragActive) {
-        liveSyncQueued = true;
-        window.clearTimeout(liveSyncTriggerTimer);
-        window.clearTimeout(scheduleLiveRevisionCheck.timer);
-      } else {
-        scheduleLiveOfficialSync();
-        scheduleLiveRevisionCheck("drag");
-      }
-    }
-    const now = Date.now();
-    if (now - liveLastCursorSentAt < LIVE_CURSOR_SEND_INTERVAL_MS) return;
-    const point = screenToFlowPoint(event.clientX, event.clientY);
-    if (!point) return;
-
-    liveLastCursorSentAt = now;
-    broadcastLivePayload({
-      kind: "pixmax-live-cursor",
-      color: liveOptions.color,
-      ownerName: liveOptions.ownerName,
-      x: Math.round(point.x * 10) / 10,
-      y: Math.round(point.y * 10) / 10
-    });
-  }
-
-  function handleLivePointerLeave() {
-    if (!liveOptions?.enabled) return;
-    broadcastLivePayload({
-      kind: "pixmax-live-cursor-hide",
-      ownerName: liveOptions.ownerName
-    });
-  }
-
-  function handleLiveLocalFocusActivity() {
-    if (!liveOptions?.enabled) return;
-    scheduleLiveFocusBroadcast("focus-activity", 60);
-  }
-
-  function handleLiveLocalActivity() {
-    if (!liveOptions?.enabled) return;
-    broadcastLiveProfile("local-activity");
-    scheduleLiveFocusBroadcast("local-activity", 80);
-    liveLastLocalActivityAt = Date.now();
-    scheduleLiveOfficialSync();
-    scheduleLiveRevisionCheck("local-activity");
-  }
-
-  function scheduleLiveFocusBroadcast(reason, delay = 80) {
-    window.clearTimeout(liveFocusBroadcastTimer);
-    liveFocusBroadcastTimer = window.setTimeout(() => {
-      broadcastLiveFocus(reason);
-    }, delay);
-  }
-
-  function getSelectedLiveNodeIds() {
-    const selectors = [
-      `${NODE_SELECTOR}.selected`,
-      `${NODE_SELECTOR}[aria-selected="true"]`,
-      `${NODE_SELECTOR}[data-selected="true"]`
-    ].join(",");
-    return [...document.querySelectorAll(selectors)]
-      .map((node) => node.dataset.id || node.getAttribute("data-id") || "")
-      .map((id) => String(id || "").trim())
-      .filter(Boolean)
-      .sort();
-  }
-
-  function didSelectedClassChange(mutation) {
-    if (!(mutation.target instanceof Element)) return false;
-    const hadSelected = /\bselected\b/.test(String(mutation.oldValue || ""));
-    const hasSelected = mutation.target.classList.contains("selected");
-    return hadSelected !== hasSelected;
-  }
-
-  function broadcastLiveFocus(reason) {
-    if (!liveOptions?.enabled) return;
-    const now = Date.now();
-    const nodeIds = getSelectedLiveNodeIds();
-    const signature = nodeIds.join("|");
-    if (
-      signature === liveLastFocusSignature &&
-      now - liveLastFocusBroadcastAt < LIVE_FOCUS_SEND_INTERVAL_MS
-    ) {
-      return;
-    }
-    liveLastFocusSignature = signature;
-    liveLastFocusBroadcastAt = now;
-    broadcastLiveProfile("focus");
-    broadcastLivePayload({
-      kind: "pixmax-live-focus",
-      color: liveOptions.color,
-      nodeIds,
-      ownerName: liveOptions.ownerName,
-      reason
-    });
-  }
-
-  function maybeBroadcastLiveFocusHeartbeat(now) {
-    if (!liveOptions?.enabled) return;
-    if (now - liveLastFocusHeartbeatAt < LIVE_FOCUS_HEARTBEAT_MS) return;
-    const nodeIds = getSelectedLiveNodeIds();
-    if (!nodeIds.length) return;
-    liveLastFocusHeartbeatAt = now;
-    liveLastFocusSignature = "";
-    broadcastLiveFocus("focus-heartbeat");
-  }
-
-  function renderRemoteLiveFocus(payload = {}) {
-    const senderId = String(payload.senderId || "");
-    if (!senderId) return;
-    const nodeIds = Array.isArray(payload.nodeIds)
-      ? payload.nodeIds.map((id) => String(id || "").trim()).filter(Boolean)
-      : [];
-    liveRemoteFocuses.set(senderId, {
-      color: normalizeColor(payload.color),
-      lastSeenAt: Date.now(),
-      nodeIds,
-      ownerName: String(payload.ownerName || "协作者").slice(0, 40)
-    });
-    renderLiveFocusColors();
-  }
-
-  async function refreshOfficialLiveSyncStatus() {
-    try {
-      const previousSideRoom = getLiveSideRoom();
-      const status = await requestBridge("get-official-live-sync-status", {}, 4000);
-      liveOfficialSyncAvailable = Boolean(status?.available);
-      if (status?.fileUuid) {
-        liveOfficialFileUuid = String(status.fileUuid || "").trim();
-        const nextSideRoom = getLiveSideRoom();
-        if (
-          liveOptions?.enabled &&
-          previousSideRoom &&
-          nextSideRoom &&
-          previousSideRoom !== nextSideRoom
-        ) {
-          closeLiveSocket({ reconnect: false });
-          connectLiveSocket();
-        }
-      }
-      if (!liveOfficialSyncAvailable && !liveOfficialSyncWarned) {
-        liveOfficialSyncWarned = true;
-        showToast("实时协同需要刷新 Pixmax 页面后捕获瑞云官方同步入口。", true, {
-          duration: 5200
-        });
-      }
-    } catch {
-      liveOfficialSyncAvailable = false;
-    }
-  }
-
-  function markLiveDirtyNodes(target) {
-    liveLastLocalActivityAt = Date.now();
-    const node = target?.closest?.(NODE_SELECTOR);
-    if (node?.dataset.id) livePendingNodeIds.add(node.dataset.id);
-    for (const selectedNode of document.querySelectorAll(`${NODE_SELECTOR}.selected`)) {
-      if (selectedNode.dataset.id) livePendingNodeIds.add(selectedNode.dataset.id);
-    }
-  }
-
-  function scheduleLiveOfficialSync() {
-    if (!hasLiveRemotePeer()) {
-      liveSyncQueued = true;
-      window.clearTimeout(liveSyncTriggerTimer);
-      return;
-    }
-    const now = Date.now();
-    const delay = Math.max(0, LIVE_SYNC_TRIGGER_INTERVAL_MS - (now - liveLastSyncTriggeredAt));
-    window.clearTimeout(liveSyncTriggerTimer);
-    liveSyncTriggerTimer = window.setTimeout(() => {
-      if (liveSyncInFlight) {
-        liveSyncQueued = true;
-        return;
-      }
-      liveSyncInFlight = true;
-      liveSyncQueued = false;
-      liveLastSyncTriggeredAt = Date.now();
-      livePendingNodeIds.clear();
-      requestBridge(
-        "trigger-official-workspace-sync",
-        { reason: "pixmax-hub-live" },
-        12000
-      )
-        .then((result) => {
-          liveOfficialSyncAvailable = Boolean(result?.available);
-          if (!liveOfficialSyncAvailable && !liveOfficialSyncWarned) {
-            liveOfficialSyncWarned = true;
-            showToast("没有捕获到瑞云官方同步入口，请刷新 Pixmax 页面后再试。", true, {
-              duration: 5200
-            });
-          }
-          if (result?.revision) {
-            liveLastKnownRevision = result.revision;
-            broadcastLiveRevision("official-sync", result.revision);
-          }
-        })
-        .then(() => scheduleLiveRevisionCheck("official-sync"))
-        .catch(() => {})
-        .finally(() => {
-          liveSyncInFlight = false;
-          if (liveSyncQueued || liveLastLocalActivityAt > liveLastSyncTriggeredAt) {
-            liveSyncQueued = false;
-            scheduleLiveOfficialSync();
-          }
-        });
-    }, delay);
-  }
-
-  function ensureLiveCursorLayer() {
-    let layer = document.getElementById(LIVE_CURSOR_LAYER_ID);
-    if (layer) return layer;
-    layer = document.createElement("div");
-    layer.id = LIVE_CURSOR_LAYER_ID;
-    document.body.appendChild(layer);
-    return layer;
-  }
-
-  function renderRemoteLiveCursor(payload) {
-    const point = flowToScreenPoint(Number(payload.x), Number(payload.y));
-    if (!point) return;
-
-    const senderId = String(payload.senderId || "");
-    if (!senderId) return;
-    const layer = ensureLiveCursorLayer();
-    let cursor = liveRemoteCursors.get(senderId)?.element;
-    if (!cursor) {
-      cursor = document.createElement("div");
-      cursor.className = "pixmax-canvas-cloner-live-cursor";
-      cursor.innerHTML = `
-        <span class="pixmax-canvas-cloner-live-cursor-icon"></span>
-        <span class="pixmax-canvas-cloner-live-cursor-name"></span>
-      `;
-      layer.appendChild(cursor);
-    }
-
-    cursor.dataset.stale = "false";
-    cursor.style.setProperty("--pixmax-live-x", `${point.x}px`);
-    cursor.style.setProperty("--pixmax-live-y", `${point.y}px`);
-    cursor.style.setProperty("--pixmax-live-color", normalizeColor(payload.color));
-    cursor.querySelector(".pixmax-canvas-cloner-live-cursor-name").textContent =
-      String(payload.ownerName || "协作者").slice(0, 40);
-    liveRemoteCursors.set(senderId, {
-      element: cursor,
-      lastSeenAt: Date.now(),
-      x: Number(payload.x),
-      y: Number(payload.y)
-    });
-  }
-
-  function hideRemoteLiveCursor(senderId) {
-    const entry = liveRemoteCursors.get(String(senderId || ""));
-    if (entry?.element) entry.element.dataset.stale = "true";
-  }
-
-  function clearLiveRemoteCursors() {
-    for (const entry of liveRemoteCursors.values()) {
-      entry.element?.remove();
-    }
-    liveRemoteCursors.clear();
-    document.getElementById(LIVE_CURSOR_LAYER_ID)?.remove();
-  }
-
-  function startLiveCursorCleanup() {
-    if (liveCursorCleanupTimer) return;
-    liveCursorCleanupTimer = window.setInterval(() => {
-      const now = Date.now();
-      for (const [senderId, entry] of liveRemoteCursors) {
-        const point = flowToScreenPoint(entry.x, entry.y);
-        if (point) {
-          entry.element.style.setProperty("--pixmax-live-x", `${point.x}px`);
-          entry.element.style.setProperty("--pixmax-live-y", `${point.y}px`);
-        }
-        if (now - entry.lastSeenAt > LIVE_REMOTE_CURSOR_TTL_MS) {
-          entry.element.dataset.stale = "true";
-        }
-        if (now - entry.lastSeenAt > LIVE_REMOTE_CURSOR_TTL_MS * 3) {
-          entry.element.remove();
-          liveRemoteCursors.delete(senderId);
-        }
-      }
-      let focusChanged = false;
-      for (const [senderId, entry] of liveRemoteFocuses) {
-        if (now - entry.lastSeenAt > LIVE_REMOTE_FOCUS_STALE_MS) {
-          liveRemoteFocuses.delete(senderId);
-          focusChanged = true;
-        }
-      }
-      if (focusChanged) renderLiveFocusColors();
-      maybeBroadcastLiveFocusHeartbeat(now);
-      updateLiveToggle();
-    }, 250);
-  }
-
-  function startLiveRevisionPolling() {
-    if (liveRevisionTimer) return;
-    scheduleLiveRevisionCheck("start");
-    liveRevisionTimer = window.setInterval(() => {
-      scheduleLiveRevisionCheck("poll");
-    }, LIVE_REVISION_POLL_INTERVAL_MS);
-  }
-
-  function scheduleLiveRevisionCheck(reason, hintedRevision = null) {
-    if (!hasLiveRemotePeer() && reason !== "start" && reason !== "remote-broadcast") return;
-    window.clearTimeout(scheduleLiveRevisionCheck.timer);
-    scheduleLiveRevisionCheck.timer = window.setTimeout(() => {
-      checkLiveRevision(reason, hintedRevision).catch(() => {});
-    }, reason === "remote-broadcast" ? LIVE_REMOTE_BROADCAST_PULL_DELAY_MS : LIVE_REVISION_CHECK_DELAY_MS);
-  }
-
-  async function checkLiveRevision(reason, hintedRevision = null) {
-    if (!liveOptions?.enabled) return;
-    if (!hasLiveRemotePeer() && reason !== "remote-broadcast") return;
-    if (reason === "remote-broadcast" && hintedRevision && hintedRevision !== liveLastKnownRevision) {
-      liveLastKnownRevision = hintedRevision;
-      pullOfficialLiveRemoteSnapshot(hintedRevision);
-      return;
-    }
-
-    const result = await requestBridge("get-current-canvas-revision", {}, 8000);
-    const revision = result?.revision ?? null;
-    if (revision == null) return;
-
-    if (liveLastKnownRevision == null) {
-      liveLastKnownRevision = revision;
-      return;
-    }
-
-    if (revision === liveLastKnownRevision) return;
-
-    liveLastKnownRevision = revision;
-    const isProbablyLocal = Date.now() - liveLastLocalActivityAt < 4500 && reason !== "remote-broadcast";
-    if (isProbablyLocal) {
-      broadcastLiveRevision(reason, revision);
-      return;
-    }
-
-    showToast("检测到云端画布版本更新，正在通过瑞云官方入口拉取。", false, {
-      duration: 2200
-    });
-    pullOfficialLiveRemoteSnapshot(hintedRevision || revision);
-  }
-
-  async function pullOfficialLiveRemoteSnapshot(revision) {
-    try {
-      const result = await requestBridge(
-        "pull-official-remote-snapshot",
-        { fileUuid: liveOptions?.fileUuid || "", revision },
-        12000
-      );
-      liveOfficialSyncAvailable = Boolean(result?.available);
-      if (result?.available && result.applied) {
-        showToast("已通过瑞云官方同步入口应用云端版本。", false, {
-          duration: 1800
-        });
-      } else if (!result?.available && !liveOfficialSyncWarned) {
-        liveOfficialSyncWarned = true;
-        showToast("没有捕获到瑞云官方拉取入口，请刷新 Pixmax 页面后再试。", true, {
-          duration: 5200
-        });
-      }
-    } catch (error) {
-      showToast(error.message || String(error), true);
-    }
-  }
-
-  function broadcastLiveRevision(reason, revision = liveLastKnownRevision) {
-    if (!liveOptions?.enabled) return;
-    broadcastLivePayload({
-      kind: "pixmax-live-revision",
-      ownerName: liveOptions.ownerName,
-      reason,
-      revision
-    });
-  }
-
-  function scheduleOfficialPresenceAppearance() {
-    if (livePresenceAppearanceScheduled) return;
-    livePresenceAppearanceScheduled = true;
-    window.setTimeout(() => {
-      livePresenceAppearanceScheduled = false;
-      applyOfficialPresenceAppearance();
-    }, 120);
-  }
-
-  function applyOfficialPresenceAppearance() {
-    if (!liveOptions?.enabled || !liveOptions.ownerName) return;
-    const profiles = getLiveDisplayProfiles()
-      .filter((profile) => profile?.ownerName && profile?.color)
-      .map((profile) => ({
-        ...profile,
-        color: normalizeColor(profile.color),
-        initial: String(profile.ownerName || "").trim().slice(0, 1).toUpperCase()
-      }));
-    if (!profiles.length) return;
-    let visiblePresenceCount = 0;
-    for (const element of document.querySelectorAll("div, span, button")) {
-      const text = element.textContent?.trim();
-      if (!text || text.length > 2) continue;
-      const rect = element.getBoundingClientRect();
-      if (
-        rect.width < 20 ||
-        rect.width > 72 ||
-        rect.height < 20 ||
-        rect.height > 72 ||
-        rect.top > 140
-      ) {
-        continue;
-      }
-      const style = getComputedStyle(element);
-      const radius = parseFloat(style.borderRadius) || 0;
-      if (radius < Math.min(rect.width, rect.height) * 0.35) continue;
-      visiblePresenceCount += 1;
-      const existingKey = element.dataset.pixmaxHubPresenceKey || "";
-      const profile =
-        profiles.find((item) => getLivePresenceProfileKey(item) === existingKey) ||
-        profiles.find((item) => text.toUpperCase() === item.initial);
-      if (!profile) continue;
-      const profileKey = getLivePresenceProfileKey(profile);
-      const color = normalizeColor(profile.color);
-      const [red, green, blue] = hexToRgb(color);
-      if (
-        element.dataset.pixmaxHubPresenceKey === profileKey &&
-        element.dataset.pixmaxHubPresenceColor === color &&
-        element.textContent === profile.initial
-      ) {
-        continue;
-      }
-      element.dataset.pixmaxHubPresenceKey = profileKey;
-      element.dataset.pixmaxHubPresenceColor = color;
-      element.textContent = profile.initial;
-      element.style.setProperty("background", color, "important");
-      element.style.setProperty("background-color", color, "important");
-      element.style.setProperty("border-color", color, "important");
-      element.style.setProperty("color", getReadableTextColor(red, green, blue), "important");
-      element.style.setProperty(
-        "box-shadow",
-        `0 0 0 2px rgb(${red} ${green} ${blue} / 34%)`,
-        "important"
-      );
-    }
-    liveDomPeerCount = Math.max(1, visiblePresenceCount);
-    if (visiblePresenceCount === 1 && livePresencePeerCount > 1 && !hasCollaborationConflictDialog()) {
-      livePresencePeerCount = 1;
-      liveRemoteActivityUntil = 0;
-      updateLiveToggle();
-    }
-  }
-
-  function getLivePresenceProfileKey(profile = {}) {
-    return (
-      profile.officialUserId ||
-      profile.officialClientId ||
-      profile.senderId ||
-      profile.ownerName ||
-      ""
-    );
-  }
-
-  function getReadableTextColor(red, green, blue) {
-    return red * 0.299 + green * 0.587 + blue * 0.114 > 145 ? "#111" : "#fff";
-  }
-
-  function autoResolveCollaborationConflict() {
-    if (!liveOptions?.enabled) return;
-    if (!hasCollaborationConflictDialog()) return;
-    markLiveRemoteActivity();
-    const button = [...document.querySelectorAll("button")].find((item) =>
-      item.textContent.replace(/\s+/g, "").includes("覆盖云端版本")
-    );
-    if (!button) return;
-    button.click();
-    showToast("实时协同已自动选择覆盖云端版本。");
-    scheduleLiveRevisionCheck("auto-conflict");
-  }
-
-  function hasCollaborationConflictDialog() {
-    return Boolean(document.body?.textContent?.includes("文件版本冲突"));
-  }
-
   function normalizeColor(value) {
     const color = String(value || "").trim();
     return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : DEFAULT_LIKE_COLOR;
-  }
-
-  function normalizeOptionalColor(value) {
-    const color = String(value || "").trim();
-    return /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : "";
   }
 
   function normalizeGithubUpdateUrl(value) {
@@ -4138,8 +2482,8 @@
     button.dataset.liked = liked ? "true" : "false";
     button.textContent = liked ? "♥" : "♡";
     button.title = liked
-      ? "Remove this Pixmax result from local Likes"
-      : "Save this Pixmax result to local Likes";
+      ? "取消项目收藏"
+      : "收藏到当前项目";
     if (liked) {
       setElementLikeColor(button, color);
     } else {
@@ -4416,89 +2760,37 @@
     }, 300);
   }
 
-  async function getLikedItems() {
-    const result = await storageGet({ [LIKES_STORAGE_KEY]: [] });
-    return Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : [];
-  }
-
   async function getVisibleLikedState() {
-    const sharedOptions = await getSharedLikeOptions();
-    if (sharedOptions.enabled) {
-      const result = await requestBridge(
-        "get-shared-liked-items",
-        {
-          fileUuid: sharedOptions.fileUuid,
-          ownerName: sharedOptions.ownerName,
-          color: sharedOptions.color,
-          lightweight: true
-        },
-        15000
-      );
-      const allKeys = Array.isArray(result.allKeys)
-        ? result.allKeys
-        : (Array.isArray(result.allItems) ? result.allItems : []).map(getLikeKey).filter(Boolean);
-      const ownKeys = Array.isArray(result.ownKeys)
-        ? result.ownKeys
-        : (Array.isArray(result.ownItems) ? result.ownItems : []).map(getLikeKey).filter(Boolean);
-      return {
-        shared: true,
-        allKeys,
-        ownKeys,
-        colorByKey: result.colorByKey || {}
-      };
-    }
-
-    const localItems = await getLikedItems();
-    return {
-      shared: false,
-      allItems: localItems,
-      ownItems: localItems
-    };
+    const options = await getSharedLikeOptions();
+    if (!options.ready) return { allKeys: [], ownKeys: [] };
+    return requestBridge("get-shared-liked-items", { ...options, lightweight: true }, 15000);
   }
 
   function buildColorMap(state) {
-    const colorByKey = state.colorByKey || {};
-    if (colorByKey && typeof colorByKey === "object") {
-      return new Map(
-        Object.entries(colorByKey)
-          .map(([key, color]) => [key, normalizeColor(color)])
-          .filter(([key]) => key)
-      );
-    }
-
-    const items = Array.isArray(state.allItems) ? state.allItems : [];
     return new Map(
-      items
-        .map((item) => [getLikeKey(item), normalizeColor(item.likedByColor)])
+      Object.entries(state.colorByKey || {})
+        .map(([key, color]) => [key, normalizeColor(color)])
         .filter(([key]) => key)
     );
   }
 
   async function refreshLikedState() {
+    const request = ++likedStateRequest;
+    const workspaceId = PixmaxProjectScopes.extractWorkspaceId(location.href);
     try {
       const state = await getVisibleLikedState();
-      likedKeys = new Set(
-        Array.isArray(state.allKeys)
-          ? state.allKeys
-          : state.allItems.map(getLikeKey).filter(Boolean)
-      );
-      ownLikedKeys = new Set(
-        Array.isArray(state.ownKeys)
-          ? state.ownKeys
-          : state.ownItems.map(getLikeKey).filter(Boolean)
-      );
+      if (request !== likedStateRequest || workspaceId !== PixmaxProjectScopes.extractWorkspaceId(location.href)) return;
+      likedKeys = new Set(state.allKeys);
+      ownLikedKeys = new Set(state.ownKeys);
       likedColors = buildColorMap(state);
       applyVisibleLikedMarks();
       scheduleToolbarSync(document.body);
     } catch {
+      if (request !== likedStateRequest || workspaceId !== PixmaxProjectScopes.extractWorkspaceId(location.href)) return;
       likedKeys = new Set();
       ownLikedKeys = new Set();
       likedColors = new Map();
     }
-  }
-
-  async function saveLikedItems(items) {
-    await storageSet({ [LIKES_STORAGE_KEY]: items });
   }
 
   async function toggleSelectedLike(button) {
@@ -4525,82 +2817,51 @@
       const likeKey = getLikeKey(item);
       if (!likeKey) throw new Error("Selected Pixmax item has no stable Like key.");
 
-      const sharedOptions = await getSharedLikeOptions();
-      if (sharedOptions.enabled) {
-        const result = await requestBridge(
-          "toggle-shared-like",
-          {
-            fileUuid: sharedOptions.fileUuid,
-            ownerName: sharedOptions.ownerName,
-            color: sharedOptions.color,
-            item,
-            lightweight: true
-          },
-          20000
-        );
-        if (result.partialState) {
-          if (result.liked) {
-            likedKeys.add(likeKey);
-            ownLikedKeys.add(likeKey);
-            likedColors.set(likeKey, sharedOptions.color);
-          } else {
-            likedKeys.delete(likeKey);
-            ownLikedKeys.delete(likeKey);
-            likedColors.delete(likeKey);
-          }
-          if (button) setLikeButtonState(button, result.liked, sharedOptions.color);
-          applyNodeLikedState(item.nodeId, result.liked, sharedOptions.color);
-          updateVideoHistoryLikeMarks();
-          window.setTimeout(refreshLikedState, 2200);
+      const sharedOptions = await getSharedLikeOptions({ refresh: true });
+      if (sharedOptions.workspaceId !== PixmaxProjectScopes.extractWorkspaceId(location.href) ||
+          sharedOptions.sourceFileUuid !== getCurrentFileUuid() ||
+          (item.fileUuid && item.fileUuid !== sharedOptions.sourceFileUuid)) {
+        throw new Error("Pixmax 画布已切换，请在当前画布重新收藏。");
+      }
+      if (!sharedOptions.fileUuid) {
+        throw new Error(sharedOptions.canvasIssue || "请在有项目数据库的 Pixmax 团队项目中收藏。");
+      }
+      if (!sharedOptions.ownerName) throw new Error("请先在 PixmaxHub 的「共享成员」中设置用户名。");
+
+      const result = await requestBridge(
+        "toggle-shared-like",
+        { ...sharedOptions, item, lightweight: true },
+        20000
+      );
+      if (result.partialState) {
+        const color = normalizeColor(result.colorByKey?.[likeKey] || sharedOptions.color);
+        if (result.liked) {
+          likedKeys.add(likeKey);
+          ownLikedKeys.add(likeKey);
+          likedColors.set(likeKey, color);
         } else {
-          const allKeys = Array.isArray(result.allKeys)
-            ? result.allKeys
-            : (Array.isArray(result.allItems) ? result.allItems : []).map(getLikeKey).filter(Boolean);
-          const ownKeys = Array.isArray(result.ownKeys)
-            ? result.ownKeys
-            : (Array.isArray(result.ownItems) ? result.ownItems : []).map(getLikeKey).filter(Boolean);
-          likedKeys = new Set(allKeys);
-          ownLikedKeys = new Set(ownKeys);
-          likedColors = buildColorMap(result);
-          if (button) setLikeButtonState(button, ownLikedKeys.has(likeKey), likedColors.get(likeKey));
-          applyVisibleLikedMarks();
+          likedKeys.delete(likeKey);
+          ownLikedKeys.delete(likeKey);
+          likedColors.delete(likeKey);
         }
-        showToast(result.liked ? "Added to shared Likes." : "Removed from shared Likes.");
-        window.setTimeout(maybeRemindAboutUpdate, 800);
-        return;
-      }
-
-      const likedItems = await getLikedItems();
-      const existingIndex = likedItems.findIndex((likedItem) => getLikeKey(likedItem) === likeKey);
-
-      if (existingIndex >= 0) {
-        likedItems.splice(existingIndex, 1);
-        await saveLikedItems(likedItems);
-        likedKeys.delete(likeKey);
-        ownLikedKeys.delete(likeKey);
-        likedColors.delete(likeKey);
-        if (button) setLikeButtonState(button, false);
-        applyNodeLikedState(item.nodeId, false);
+        if (button) setLikeButtonState(button, result.liked, color);
+        applyNodeLikedState(item.nodeId, result.liked, color);
         updateVideoHistoryLikeMarks();
-        showToast("Removed from Likes.");
-        window.setTimeout(maybeRemindAboutUpdate, 800);
-        return;
+        window.setTimeout(refreshLikedState, 2200);
+      } else {
+        const allKeys = Array.isArray(result.allKeys)
+          ? result.allKeys
+          : (Array.isArray(result.allItems) ? result.allItems : []).map(getLikeKey).filter(Boolean);
+        const ownKeys = Array.isArray(result.ownKeys)
+          ? result.ownKeys
+          : (Array.isArray(result.ownItems) ? result.ownItems : []).map(getLikeKey).filter(Boolean);
+        likedKeys = new Set(allKeys);
+        ownLikedKeys = new Set(ownKeys);
+        likedColors = buildColorMap(result);
+        if (button) setLikeButtonState(button, ownLikedKeys.has(likeKey), likedColors.get(likeKey));
+        applyVisibleLikedMarks();
       }
-
-      await saveLikedItems([
-        {
-          ...item,
-          likedAt: new Date().toISOString()
-        },
-        ...likedItems
-      ]);
-      likedKeys.add(likeKey);
-      ownLikedKeys.add(likeKey);
-      likedColors.set(likeKey, DEFAULT_LIKE_COLOR);
-      if (button) setLikeButtonState(button, true, DEFAULT_LIKE_COLOR);
-      applyNodeLikedState(item.nodeId, true, DEFAULT_LIKE_COLOR);
-      updateVideoHistoryLikeMarks();
-      showToast("Added to Likes.");
+      showToast(result.liked ? "已收藏到当前项目。" : "已取消项目收藏。");
       window.setTimeout(maybeRemindAboutUpdate, 800);
     } finally {
       if (button) button.disabled = false;
@@ -5162,11 +3423,15 @@
   }
 
   function hasNativeDownloadAction(toolbar) {
-    return [...toolbar.querySelectorAll("button")].some(
-      (button) =>
-        !button.closest(`.${ACTIONS_CLASS}`) &&
-        button.textContent.trim() === "下载"
-    );
+    const buttons = [...toolbar.querySelectorAll("button, [role='button'], a[download]")]
+      .filter((button) => !button.closest(`.${ACTIONS_CLASS}`));
+    if (buttons.some((button) =>
+      /下载|\bdownload\b/i.test(getElementLabel(button)) || button.hasAttribute("download")
+    )) return true;
+    // Pixmax's media toolbar now uses an unlabelled download icon.
+    // Recognize its paired native actions without depending on SVG paths.
+    const labels = buttons.map((button) => button.textContent.trim());
+    return labels.includes("选中") && labels.includes("创建副本");
   }
 
   function mountToolbarActions(toolbar) {
@@ -5292,7 +3557,7 @@
   function scheduleOpenLikesButtonRetries() {
     for (const delay of [250, 800, 1600, 3200]) {
       window.setTimeout(() => {
-        ensureOpenLikesButton();
+        ensureTopActionButtons();
         ensureVideoHistoryEntry();
       }, delay);
     }
@@ -5303,34 +3568,18 @@
     cleanupLegacyCanvasUi();
     ensureStyle();
     ensureTopActionButtons();
+    window.navigation?.addEventListener("currententrychange", ensureTopActionButtons);
     ensureVideoHistoryEntry();
     scheduleOpenLikesButtonRetries();
-    loadPerformanceModeSetting();
     loadCachedVideoHistory()
       .then(() => {
         if (videoHistoryOpen) renderVideoHistoryPanel();
       })
       .catch(() => {});
     refreshLikedState();
-    syncLiveCollabState();
     focusNodeFromUrl().catch(() => focusNode(getFocusNodeId()));
     globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
       let videoWatchStateChanged = false;
-      if (areaName === "local" && changes[LIKES_STORAGE_KEY]) {
-        const items = Array.isArray(changes[LIKES_STORAGE_KEY].newValue)
-          ? changes[LIKES_STORAGE_KEY].newValue
-          : [];
-        likedKeys = new Set(items.map(getLikeKey).filter(Boolean));
-        ownLikedKeys = new Set(items.map(getLikeKey).filter(Boolean));
-        likedColors = buildColorMap({ allItems: items });
-        applyVisibleLikedMarks();
-        updateVideoHistoryLikeMarks();
-      }
-      if (areaName === "local" && changes[PERFORMANCE_MODE_STORAGE_KEY]) {
-        setPerformanceModeEnabled(Boolean(changes[PERFORMANCE_MODE_STORAGE_KEY].newValue), {
-          persist: false
-        });
-      }
       if (areaName === "local" && changes[WATCHED_VIDEO_STORAGE_KEY]) {
         watchedVideoKeys = new Set(normalizeWatchedVideoKeys(changes[WATCHED_VIDEO_STORAGE_KEY].newValue));
         videoWatchStateChanged = true;
@@ -5357,19 +3606,14 @@
       }
       if (
         areaName === "sync" &&
-        (changes.sharedLikesEnabled ||
-          changes.sharedLikesFileUuid ||
+        (changes.sharedLikesFileUuid ||
           changes.sharedLikesOwnerName ||
-          changes.sharedLikesColor)
+          changes.sharedLikesColor ||
+          changes.sharedLikesProjects ||
+          changes.sharedLikesProjectPreferences)
       ) {
         refreshLikedState();
         refreshWatchedVideoState({ force: true });
-      }
-      if (
-        areaName === "sync" &&
-        (changes.liveCollabEnabled || changes.sharedLikesOwnerName || changes.sharedLikesColor)
-      ) {
-        syncLiveCollabState();
       }
     });
     scheduleToolbarSync(document.body);
@@ -5377,15 +3621,10 @@
     refreshWatchedVideoState();
     document.addEventListener("play", handleVideoPlay, true);
     document.addEventListener("loadedmetadata", handleVideoMetadata, true);
-    document.addEventListener("pointerdown", handlePerformancePointerDown, true);
-    document.addEventListener("pointermove", handlePerformancePointerMove, true);
-    document.addEventListener("pointerup", handlePerformancePointerUp, true);
-    document.addEventListener("pointercancel", handlePerformancePointerUp, true);
-    document.addEventListener("keydown", () => schedulePerformanceUpdate(0), true);
-    document.addEventListener("keyup", () => schedulePerformanceUpdate(0), true);
-    window.addEventListener("wheel", handlePerformanceWheel, { passive: true, capture: true });
+    document.addEventListener("pointerdown", cancelViewportRestoreOnCanvasInteraction, true);
+    window.addEventListener("wheel", cancelViewportRestoreOnCanvasInteraction, { passive: true, capture: true });
+    document.addEventListener("keydown", handleConnectionLinesShortcut);
     window.addEventListener("resize", () => {
-      schedulePerformanceUpdate(0);
       if (videoHistoryOpen) scheduleVideoHistoryPanelPositioning();
     });
     window.addEventListener("focus", refreshWatchedVideoState);
@@ -5409,12 +3648,18 @@
         !mutation.target.closest(`#${VIDEO_HISTORY_PANEL_ID}`)
       ));
       if (!pageMutations.length) return;
+      const workspaceId = PixmaxProjectScopes.extractWorkspaceId(location.href);
+      if (workspaceId !== likedWorkspaceId) {
+        likedWorkspaceId = workspaceId;
+        likedKeys.clear();
+        ownLikedKeys.clear();
+        likedColors.clear();
+        refreshLikedState();
+        refreshWatchedVideoState({ force: true });
+      }
       scheduleLegacyCleanup();
       ensureTopActionButtons();
       scheduleVideoHistoryEntrySync();
-      autoResolveCollaborationConflict();
-      scheduleOfficialPresenceAppearance();
-      neutralizeOfficialFocusColors();
       for (const mutation of pageMutations) {
         if (mutation.type !== "childList") continue;
         const addedElements = [...mutation.addedNodes].filter((node) => node.nodeType === Node.ELEMENT_NODE);
@@ -5429,35 +3674,6 @@
         ) {
           scheduleVideoHistoryRefresh(videoHistoryOpen ? 1400 : 2600);
           break;
-        }
-      }
-      if (performanceModeEnabled) {
-        let shouldRefreshPerformance = false;
-        for (const mutation of pageMutations) {
-          if (mutation.type === "childList") {
-            markPerformanceCacheDirty();
-            shouldRefreshPerformance = true;
-          }
-          if (
-            mutation.type === "attributes" &&
-            (mutation.attributeName === "aria-selected" || mutation.attributeName === "data-selected")
-          ) {
-            shouldRefreshPerformance = true;
-          }
-        }
-        if (shouldRefreshPerformance) schedulePerformanceUpdate(80);
-      }
-      if (liveOptions?.enabled) {
-        for (const mutation of pageMutations) {
-          if (
-            mutation.type === "attributes" &&
-            (mutation.attributeName === "aria-selected" ||
-              mutation.attributeName === "data-selected" ||
-              (mutation.attributeName === "class" && didSelectedClassChange(mutation)))
-          ) {
-            scheduleLiveFocusBroadcast("selection-mutation", 80);
-            break;
-          }
         }
       }
       for (const mutation of pageMutations) {
@@ -5483,7 +3699,6 @@
     }).observe(document.body, {
       attributes: true,
       attributeFilter: ["class", "aria-selected", "data-selected", "src", "poster"],
-      attributeOldValue: true,
       childList: true,
       subtree: true
     });

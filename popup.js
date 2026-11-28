@@ -13,10 +13,7 @@ const SOCIAL_DATA_NODE_LABEL = "Pixmax Likes Review Data";
 const UPDATE_DIRECTORY_DB = "pixmax-canvas-cloner-update";
 const UPDATE_DIRECTORY_STORE = "handles";
 const UPDATE_DIRECTORY_KEY = "extensionDirectory";
-const UPDATE_DIRECTORY_LABEL_KEY = "pixmaxUpdateDirectoryLabel";
-const DEFAULT_DATABASE_URL =
-  "https://app.pixmax.cn/workspace/3bba9785-24d6-4b1f-84c1-895d85db4bbe?file=1f14fa50-bdeb-6eaf-9168-47138a4a9766";
-const DEFAULT_GITHUB_UPDATE_URL = "https://github.com/171896542/PixmaxHub-Plug/tree/main";
+const DEFAULT_GITHUB_UPDATE_URL = "https://github.com/SOKIMI/PixmaxHub-Plug/tree/main";
 const DEFAULT_LIKE_COLOR = "#ff3864";
 const CANVAS_REVISION_CONFLICT = "Canvas.Revision.Conflict";
 const UPDATE_FILE_EXTENSIONS = new Set([
@@ -41,26 +38,42 @@ const IGNORED_UPDATE_DIRECTORIES = new Set([".git", ".github", "node_modules"]);
 const DEFAULT_OPTIONS = {
   eagleFolderId: "",
   eagleFolderName: "",
-  sharedLikesEnabled: true,
-  sharedLikesCanvasUrl: DEFAULT_DATABASE_URL,
+  pixmaxDefaultUsername: "",
+  sharedLikesCanvasUrl: "",
   sharedLikesFileUuid: "",
   sharedLikesOwnerName: "",
   sharedLikesColor: DEFAULT_LIKE_COLOR,
-  liveCollabEnabled: true,
+  sharedLikesProjects: [],
+  sharedLikesProjectPreferences: {},
+  sharedLikesActiveProjectId: "",
   githubUpdateUrl: DEFAULT_GITHUB_UPDATE_URL
 };
 
+const pixmaxTeamName = document.querySelector("#pixmaxTeamName");
 const folderSelect = document.querySelector("#eagleFolder");
 const refreshButton = document.querySelector("#refreshFolders");
 const openLikesButton = document.querySelector("#openLikes");
 const status = document.querySelector("#status");
-const sharedLikesEnabled = document.querySelector("#sharedLikesEnabled");
-const liveCollabEnabled = document.querySelector("#liveCollabEnabled");
-const sharedLikesCanvasUrl = document.querySelector("#sharedLikesCanvasUrl");
+const sharedLikesProject = document.querySelector("#sharedLikesProject");
+const refreshTeamProjectsButton = document.querySelector("#refreshTeamProjects");
+const databaseCard = document.querySelector(".database");
+const databaseState = document.querySelector("#databaseState");
+const databaseNotice = document.querySelector("#databaseNotice");
+const teamProjectLink = document.querySelector("#teamProjectLink");
+const createProjectDatabaseButton = document.querySelector("#createProjectDatabase");
 const sharedLikesOwnerName = document.querySelector("#sharedLikesOwnerName");
+const usernameLookupStatus = document.querySelector("#usernameLookupStatus");
 const sharedLikesColor = document.querySelector("#sharedLikesColor");
-const sharedLikesColorText = document.querySelector("#sharedLikesColorText");
-const createSharedUserButton = document.querySelector("#createSharedUser");
+const memberSummary = document.querySelector("#memberSummary");
+const settingsCards = [...document.querySelectorAll(".settings-card")];
+const settingsPanels = [...document.querySelectorAll(".settings-panel")];
+const memberSettings = document.querySelector("#memberSettings");
+const projectMembers = document.querySelector("#projectMembers");
+const showProjectMembersButton = document.querySelector("#showProjectMembers");
+const backToMemberSettingsButton = document.querySelector("#backToMemberSettings");
+const eagleSummary = document.querySelector("#eagleSummary");
+const updateSummary = document.querySelector("#updateSummary");
+const updateCard = updateSummary.closest(".settings-card");
 const saveSharedLikesButton = document.querySelector("#saveSharedLikes");
 const sharedStatus = document.querySelector("#sharedStatus");
 const refreshSharedUsersButton = document.querySelector("#refreshSharedUsers");
@@ -72,60 +85,74 @@ const chooseUpdateDirectoryButton = document.querySelector("#chooseUpdateDirecto
 const updateDirectory = document.querySelector("#updateDirectory");
 const updateStatus = document.querySelector("#updateStatus");
 let storedFolderId = "";
-let userStateTimer = 0;
-let colorSyncTimer = 0;
+let storedFolderName = "";
+let eagleFoldersRequested = false;
 let pendingUpdatePackage = null;
+let updateDirectoryHandle;
+let sharedProjects = [];
+let activeSharedProjectId = "";
+let selectedProject = null;
+let pixmaxProjectOptions = {};
+let projectSelectionRequest = 0;
+let teamNameRequest = 0;
+let sharedUserRequest = 0;
+let knownSharedUsers = null;
+let colorEditedFor = null;
 
 init();
 
 function init() {
   chrome.storage.sync.get(DEFAULT_OPTIONS, (options) => {
     storedFolderId = options.eagleFolderId || "";
+    storedFolderName = options.eagleFolderName || storedFolderId;
     if (storedFolderId) {
       folderSelect.textContent = "";
       folderSelect.append(
-        new Option(options.eagleFolderName || `已保存目录 (${storedFolderId})`, storedFolderId)
+        new Option(storedFolderName, storedFolderId)
       );
       folderSelect.value = storedFolderId;
-      setStatus("已读取保存的 Eagle 目录。点击刷新可重新选择。", "success");
+      eagleSummary.textContent = folderSelect.selectedOptions[0].textContent;
+      setStatus("已读取保存的目录。", "success");
     }
-    sharedLikesEnabled.checked = Boolean(options.sharedLikesEnabled);
-    liveCollabEnabled.checked = Boolean(options.liveCollabEnabled);
-    sharedLikesCanvasUrl.value = options.sharedLikesCanvasUrl || "";
-    if (!sharedLikesCanvasUrl.value) sharedLikesCanvasUrl.value = DEFAULT_DATABASE_URL;
-    sharedLikesOwnerName.value = options.sharedLikesOwnerName || "";
-    sharedLikesColor.value = normalizeColor(options.sharedLikesColor);
-    sharedLikesColorText.textContent = sharedLikesColor.value;
+    pixmaxProjectOptions = options;
+    refreshTeamProjects();
     githubUpdateUrl.value = normalizeGithubUpdateUrl(options.githubUpdateUrl || DEFAULT_GITHUB_UPDATE_URL);
     if (githubUpdateUrl.value !== options.githubUpdateUrl) {
       storageSyncSet({ githubUpdateUrl: githubUpdateUrl.value }).catch(() => {});
     }
-    if (options.sharedLikesEnabled && options.sharedLikesFileUuid && options.sharedLikesOwnerName) {
-      setSharedStatus("已启用共享 Likes。", "success");
-    }
-    if (options.sharedLikesFileUuid && options.sharedLikesOwnerName) {
-      window.setTimeout(
-        () => refreshSharedUpdateDirectoryLabel(options.sharedLikesFileUuid, options.sharedLikesOwnerName),
-        800
-      );
-    }
-    scheduleSharedUserStateRefresh();
-    window.setTimeout(() => refreshSharedUsers({ silent: true }), 700);
-    if (options.githubUpdateUrl) {
-      window.setTimeout(() => checkForUpdate({ silent: true }), 600);
-    }
+    checkForUpdate({ silent: true });
   });
 
+  setUpdateSummary();
+  for (const card of settingsCards) {
+    card.addEventListener("click", () => {
+      const open = card.getAttribute("aria-pressed") === "true";
+      showSettingsPanel(open ? "" : card.getAttribute("aria-controls"));
+    });
+  }
+  for (const panel of settingsPanels) {
+    panel.querySelector(".close-panel").addEventListener("click", () => {
+      showSettingsPanel();
+      settingsCards.find((card) => card.getAttribute("aria-controls") === panel.id)?.focus();
+    });
+  }
+  showProjectMembersButton.addEventListener("click", () => {
+    showProjectMembers(true);
+    backToMemberSettingsButton.focus();
+  });
+  backToMemberSettingsButton.addEventListener("click", () => {
+    showProjectMembers(false);
+    showProjectMembersButton.focus();
+  });
   refreshButton.addEventListener("click", loadFolders);
   folderSelect.addEventListener("change", saveSelectedFolder);
-  sharedLikesCanvasUrl.addEventListener("input", scheduleSharedUserStateRefresh);
-  sharedLikesOwnerName.addEventListener("input", scheduleSharedUserStateRefresh);
+  sharedLikesProject.addEventListener("change", selectSharedProject);
+  refreshTeamProjectsButton.addEventListener("click", () => refreshTeamProjects(true));
+  createProjectDatabaseButton.addEventListener("click", createSelectedProjectDatabase);
+  sharedLikesOwnerName.addEventListener("input", updateUsernameLookup);
   sharedLikesColor.addEventListener("input", () => {
-    sharedLikesColor.value = normalizeColor(sharedLikesColor.value);
-    sharedLikesColorText.textContent = sharedLikesColor.value;
+    colorEditedFor = sharedLikesOwnerName.value.trim();
   });
-  sharedLikesColor.addEventListener("change", scheduleSharedColorSync);
-  createSharedUserButton.addEventListener("click", createSharedUser);
   saveSharedLikesButton.addEventListener("click", saveSharedLikesOptions);
   refreshSharedUsersButton.addEventListener("click", refreshSharedUsers);
   githubUpdateUrl.addEventListener("change", saveGithubUpdateUrl);
@@ -133,15 +160,191 @@ function init() {
   applyUpdateButton.addEventListener("click", applyPendingUpdate);
   chooseUpdateDirectoryButton.addEventListener("click", chooseUpdateDirectory);
   openLikesButton.addEventListener("click", openLikesPage);
-  refreshUpdateDirectoryStatus();
+  loadUpdateDirectory();
+}
+
+function showSettingsPanel(panelId = "") {
+  for (const panel of settingsPanels) panel.hidden = panel.id !== panelId;
+  for (const card of settingsCards) {
+    card.setAttribute("aria-pressed", String(card.getAttribute("aria-controls") === panelId));
+  }
+  if (panelId === "eaglePanel" && !eagleFoldersRequested) loadFolders();
+}
+
+function showProjectMembers(visible) {
+  memberSettings.hidden = visible;
+  projectMembers.hidden = !visible;
+}
+
+function getSelectedSharedProject() {
+  return selectedProject;
+}
+
+async function refreshPixmaxTeamName() {
+  const request = ++teamNameRequest;
+  pixmaxTeamName.hidden = true;
+  pixmaxTeamName.textContent = "";
+  pixmaxTeamName.removeAttribute("title");
+  try {
+    const { success, data } = await apiPost("/enterprise/team/current-sub-user/list", {});
+    if (request !== teamNameRequest || !success || !Array.isArray(data)) return;
+    const name = data.find((team) => team.selected === true)?.teamName?.trim();
+    if (!name) return;
+    pixmaxTeamName.textContent = name;
+    pixmaxTeamName.title = name;
+    pixmaxTeamName.hidden = false;
+  } catch {
+    // Team identity is informational and can be unavailable for accounts without a selected team.
+  }
+}
+
+async function refreshTeamProjects(refresh = false) {
+  refreshPixmaxTeamName();
+  refreshTeamProjectsButton.disabled = true;
+  openLikesButton.disabled = true;
+  sharedLikesProject.disabled = true;
+  setDatabaseState("loading", "读取项目中…");
+  try {
+    const [projects, [tab]] = await Promise.all([
+      PixmaxProjectScopes.loadTeamProjects({ refresh }),
+      chrome.tabs.query({ active: true, currentWindow: true })
+    ]);
+    sharedProjects = projects;
+    const workspaceId = PixmaxProjectScopes.extractWorkspaceId(tab?.url);
+    activeSharedProjectId = (
+      PixmaxProjectScopes.findProject(projects, workspaceId) ||
+      PixmaxProjectScopes.findProject(projects, "", activeSharedProjectId || pixmaxProjectOptions.sharedLikesActiveProjectId, pixmaxProjectOptions) ||
+      projects[0]
+    )?.id || "";
+    sharedLikesProject.replaceChildren(...(projects.length
+      ? projects.map((project) => new Option(project.name, project.id))
+      : [new Option("没有可用团队项目", "")]));
+    sharedLikesProject.value = activeSharedProjectId;
+    await loadSelectedTeamProject({ refresh });
+  } catch (error) {
+    sharedProjects = [];
+    activeSharedProjectId = "";
+    sharedLikesProject.replaceChildren(new Option("无法读取项目", ""));
+    loadSelectedProjectIntoForm(null);
+    setTeamProjectLink(null);
+    setDatabaseState("error", "项目读取失败", error.message || String(error));
+  } finally {
+    refreshTeamProjectsButton.disabled = false;
+    openLikesButton.disabled = false;
+    sharedLikesProject.disabled = !sharedProjects.length;
+  }
+}
+
+function loadSelectedProjectIntoForm(project) {
+  sharedUserRequest += 1;
+  knownSharedUsers = null;
+  colorEditedFor = null;
+  selectedProject = project;
+  createProjectDatabaseButton.hidden = !project?.canvasMissing;
+  createProjectDatabaseButton.disabled = false;
+  sharedLikesOwnerName.value = project?.ownerName || (project ? pixmaxProjectOptions.pixmaxDefaultUsername : "") || "";
+  sharedLikesOwnerName.disabled = !project?.fileUuid;
+  updateUsernameLookup();
+  sharedLikesColor.value = normalizeColor(project?.color);
+  sharedLikesColor.disabled = !project?.fileUuid;
+  showProjectMembersButton.disabled = !project?.fileUuid;
+  showProjectMembers(false);
+  saveSharedLikesButton.disabled = !project?.fileUuid;
+  refreshSharedUsersButton.disabled = !project?.fileUuid;
+  refreshSharedUsersButton.textContent = "刷新成员";
+  renderSharedUsers([]);
+  updateMemberSummary(project);
+  if (!project?.fileUuid) {
+    setSharedStatus("连接项目数据库后可设置共享成员。", "");
+  } else {
+    setSharedStatus(sharedLikesOwnerName.value ? "" : "填写用户名并保存，或选择已有成员。", "");
+  }
+}
+
+async function loadSelectedTeamProject({ refresh = false } = {}) {
+  const request = ++projectSelectionRequest;
+  loadSelectedProjectIntoForm(null);
+  const project = PixmaxProjectScopes.findProject(sharedProjects, "", activeSharedProjectId);
+  setTeamProjectLink(project);
+  if (!project) {
+    setDatabaseState("idle", "未选择项目", "当前 Pixmax 账号没有可访问的团队项目。");
+    return;
+  }
+  setDatabaseState("loading", "正在检测…");
+  try {
+    const resolved = await PixmaxProjectScopes.resolveProject(project, pixmaxProjectOptions, { refresh });
+    if (request !== projectSelectionRequest) return;
+    if (resolved.ownerName && !pixmaxProjectOptions.pixmaxDefaultUsername) {
+      pixmaxProjectOptions.pixmaxDefaultUsername = resolved.ownerName;
+      storageSyncSet({ pixmaxDefaultUsername: resolved.ownerName }).catch(() => {});
+    }
+    loadSelectedProjectIntoForm(resolved);
+    if (resolved.fileUuid) {
+      setDatabaseState("connected", "已连接");
+    } else if (resolved.canvasMissing) {
+      setDatabaseState("missing", "未创建", "在当前项目创建数据库后，可同步收藏和评审。");
+    } else {
+      setDatabaseState("error", "无法连接", resolved.canvasIssue);
+    }
+    if (resolved.fileUuid) refreshSharedUsers({ silent: true });
+  } catch (error) {
+    if (request === projectSelectionRequest) setDatabaseState("error", "检测失败", error.message || String(error));
+  }
+}
+
+async function createSelectedProjectDatabase() {
+  const project = getSelectedSharedProject();
+  if (!project?.canvasMissing || createProjectDatabaseButton.disabled) return;
+  const request = projectSelectionRequest;
+  createProjectDatabaseButton.disabled = true;
+  setDatabaseState("loading", "正在创建…");
+  try {
+    await PixmaxProjectScopes.createProjectDatabase(project, pixmaxProjectOptions);
+    if (request === projectSelectionRequest) await loadSelectedTeamProject();
+  } catch (error) {
+    if (request !== projectSelectionRequest) return;
+    setDatabaseState("error", "创建失败", error.message || String(error));
+    createProjectDatabaseButton.disabled = false;
+  }
+}
+
+async function selectSharedProject() {
+  activeSharedProjectId = sharedLikesProject.value;
+  await Promise.all([
+    loadSelectedTeamProject(),
+    storageSyncSet({ sharedLikesActiveProjectId: activeSharedProjectId })
+      .catch((error) => setDatabaseState("error", "项目切换失败", error.message || String(error)))
+  ]);
+}
+
+async function saveProjectPreferences(project, patch) {
+  const result = await chrome.storage.sync.get({ sharedLikesProjectPreferences: {} });
+  const sharedLikesProjectPreferences = {
+    ...result.sharedLikesProjectPreferences,
+    [project.workspaceId]: {
+      color: project.color,
+      ownerName: project.ownerName,
+      ...result.sharedLikesProjectPreferences[project.workspaceId],
+      ...patch
+    }
+  };
+  const settings = { sharedLikesProjectPreferences };
+  if (patch.ownerName) settings.pixmaxDefaultUsername = patch.ownerName;
+  await storageSyncSet(settings);
+  pixmaxProjectOptions = { ...pixmaxProjectOptions, ...settings };
+  if (selectedProject?.id === project.id) {
+    selectedProject = { ...selectedProject, ...patch };
+    updateMemberSummary(selectedProject);
+  }
 }
 
 function openLikesPage() {
-  const url = chrome.runtime.getURL("likes.html");
+  const url = chrome.runtime.getURL(`likes.html?project=${encodeURIComponent(activeSharedProjectId)}`);
   window.open(url, "_blank", "noopener");
 }
 
 async function loadFolders() {
+  eagleFoldersRequested = true;
   setBusy(true);
   setStatus("正在连接 Eagle...", "");
 
@@ -149,11 +352,15 @@ async function loadFolders() {
     const response = await sendRuntimeMessage({ type: MESSAGE.EAGLE_LIST_FOLDERS });
     if (!response?.ok) throw new Error(response?.error || "无法读取 Eagle 目录。");
 
-    renderFolders(response.folders || []);
-    setStatus(
-      response.folders?.length ? "已连接 Eagle，请选择目标目录。" : "Eagle 当前资源库没有目录。",
-      "success"
-    );
+    const folders = response.folders || [];
+    renderFolders(folders);
+    if (folderSelect.selectedOptions[0].disabled) {
+      setStatus("当前 Eagle 资源库找不到已保存的目录。切回原资源库或选择新目录。", "error");
+    } else if (!folders.length) {
+      setStatus("Eagle 当前资源库没有目录。", "");
+    } else {
+      setStatus(folderSelect.value ? "" : "请选择归档目录。", "");
+    }
   } catch (error) {
     setStatus(error.message || String(error), "error");
   } finally {
@@ -169,192 +376,97 @@ function renderFolders(folders) {
     folderSelect.append(new Option(folder.name, folder.id));
   }
 
-  if (storedFolderId && folders.some((folder) => folder.id === storedFolderId)) {
-    folderSelect.value = storedFolderId;
+  if (storedFolderId && !folders.some((folder) => folder.id === storedFolderId)) {
+    const unavailable = new Option(storedFolderName, storedFolderId);
+    unavailable.disabled = true;
+    folderSelect.append(unavailable);
   }
+  folderSelect.value = storedFolderId;
+  eagleSummary.textContent = folderSelect.value ? folderSelect.selectedOptions[0].textContent : "未设置目录";
 }
 
-function saveSelectedFolder() {
-  storedFolderId = folderSelect.value;
-  const folderName = folderSelect.selectedOptions[0]?.textContent || "";
-
-  chrome.storage.sync.set(
-    {
-      eagleFolderId: storedFolderId,
-      eagleFolderName: storedFolderId ? folderName : ""
-    },
-    () => {
-      setStatus(
-        storedFolderId ? `已设置 Eagle 目录：${folderName}` : "请选择 Eagle 目录。",
-        storedFolderId ? "success" : ""
-      );
-    }
-  );
+async function saveSelectedFolder() {
+  const folderId = folderSelect.value;
+  const folderName = folderId ? folderSelect.selectedOptions[0]?.textContent || folderId : "";
+  setBusy(true);
+  try {
+    await storageSyncSet({ eagleFolderId: folderId, eagleFolderName: folderName });
+    storedFolderId = folderId;
+    storedFolderName = folderName;
+    eagleSummary.textContent = folderName || "未设置目录";
+    setStatus(folderName ? `已记住 Eagle 目录：${folderName}` : "请选择 Eagle 目录。", folderName ? "success" : "");
+  } catch (error) {
+    folderSelect.value = storedFolderId;
+    setStatus(error.message || String(error), "error");
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function saveSharedLikesOptions() {
-  const canvasUrl = sharedLikesCanvasUrl.value.trim();
+  const project = getSelectedSharedProject();
+  if (!project?.fileUuid || saveSharedLikesButton.disabled) return;
   const ownerName = sharedLikesOwnerName.value.trim();
-  let color = normalizeColor(sharedLikesColor.value);
-  const enabled = sharedLikesEnabled.checked;
-  const liveEnabled = liveCollabEnabled.checked;
-  const fileUuid = extractFileUuid(canvasUrl);
-
-  if (enabled && !fileUuid) {
-    setSharedStatus("数据库链接里没有找到 file 参数。", "error");
+  if (!ownerName) {
+    setSharedStatus("请填写用户名。", "error");
+    sharedLikesOwnerName.focus();
     return;
   }
 
-  if (enabled && !ownerName) {
-    setSharedStatus("请填写你的名字，它要和共享画布里的文字节点对应。实时协同可不填。", "error");
-    return;
-  }
-
+  const selectedColor = normalizeColor(sharedLikesColor.value);
+  const useSelectedColor = colorEditedFor === ownerName;
+  const request = projectSelectionRequest;
+  saveSharedLikesButton.disabled = true;
   try {
-    let inheritedUser = null;
-    if (enabled) {
-      const canvas = await fetchSharedCanvas(fileUuid);
-      inheritedUser = getSharedUserSummaries(canvas.nodes ?? []).find((user) => user.ownerName === ownerName) || null;
-      if (inheritedUser) {
-        color = normalizeColor(inheritedUser.color);
-        sharedLikesColor.value = color;
-        sharedLikesColorText.textContent = color;
-      }
+    const color = await saveSharedUserNode(project.fileUuid, ownerName, selectedColor, useSelectedColor);
+    await saveProjectPreferences(project, { ownerName, color });
+    if (request !== projectSelectionRequest) return;
+    knownSharedUsers?.set(ownerName, color);
+    if (sharedLikesOwnerName.value.trim() === ownerName && sharedLikesColor.value === selectedColor) {
+      colorEditedFor = null;
+      sharedLikesColor.value = color;
     }
-
-    await storageSyncSet({
-      sharedLikesEnabled: enabled,
-      sharedLikesCanvasUrl: canvasUrl,
-      sharedLikesFileUuid: fileUuid,
-      sharedLikesOwnerName: ownerName,
-      sharedLikesColor: color,
-      liveCollabEnabled: liveEnabled
-    });
-
-    const enabledFeatures = [
-      enabled ? "共享 Likes" : "",
-      liveEnabled ? "实时协同" : ""
-    ].filter(Boolean);
-    setSharedStatus(
-      enabledFeatures.length
-        ? `已启用${enabledFeatures.join("、")}：${ownerName}`
-        : "已关闭共享 Likes 和实时协同，收藏会回到本地保存。",
-      "success"
-    );
-
-    if (enabled) {
-      if (inheritedUser) {
-        setSharedStatus(
-          `已继承用户：${ownerName}，颜色 ${color}，${inheritedUser.itemCount} 个收藏。`,
-          "success"
-        );
-      } else {
-        updateSharedUserColor(fileUuid, ownerName, color).then(
-          () => setSharedStatus(`已启用共享 Likes：${ownerName}，颜色已同步。`, "success"),
-          (error) => setSharedStatus(error.message || String(error), "error")
-        );
-      }
-    }
+    updateUsernameLookup();
+    setSharedStatus(`已记住用户名：${ownerName}`, "success");
     await refreshSharedUsers({ silent: true });
   } catch (error) {
-    setSharedStatus(error.message || String(error), "error");
+    if (request === projectSelectionRequest) setSharedStatus(error.message || String(error), "error");
+  } finally {
+    if (request === projectSelectionRequest) saveSharedLikesButton.disabled = false;
   }
 }
 
 function saveGithubUpdateUrl() {
-  const value = normalizeGithubUpdateUrl(githubUpdateUrl.value);
-  githubUpdateUrl.value = value;
-  storageSyncSet({ githubUpdateUrl: value }).catch((error) => {
-    setUpdateStatus(error.message || String(error), "error");
-  });
+  githubUpdateUrl.value = normalizeGithubUpdateUrl(githubUpdateUrl.value);
+  checkForUpdate();
 }
 
-function scheduleSharedColorSync() {
-  window.clearTimeout(colorSyncTimer);
-  colorSyncTimer = window.setTimeout(syncSharedColor, 300);
-}
-
-async function syncSharedColor() {
-  const canvasUrl = sharedLikesCanvasUrl.value.trim();
-  const fileUuid = extractFileUuid(canvasUrl);
-  const ownerName = sharedLikesOwnerName.value.trim();
-  const color = normalizeColor(sharedLikesColor.value);
-  sharedLikesColor.value = color;
-  sharedLikesColorText.textContent = color;
-
-  try {
-    await storageSyncSet({ sharedLikesColor: color });
-    if (sharedLikesEnabled.checked && fileUuid && ownerName) {
-      await updateSharedUserColor(fileUuid, ownerName, color);
-      setSharedStatus(`颜色已同步：${color}`, "success");
-    } else {
-      setSharedStatus(`颜色已保存：${color}`, "success");
-    }
-  } catch (error) {
-    setSharedStatus(error.message || String(error), "error");
-  }
-}
-
-async function createSharedUser() {
-  const canvasUrl = sharedLikesCanvasUrl.value.trim();
-  const ownerName = sharedLikesOwnerName.value.trim();
-  const color = normalizeColor(sharedLikesColor.value);
-  const fileUuid = extractFileUuid(canvasUrl);
-
-  if (!fileUuid) {
-    setSharedStatus("数据库链接里没有找到 file 参数。", "error");
-    return;
-  }
-  if (!ownerName) {
-    setSharedStatus("请先填写你的名字。", "error");
-    return;
-  }
-
-  setCreateUserBusy(true, "创建中...");
-  try {
-    const created = await createSharedUserNode(fileUuid, ownerName, color);
-    await storageSyncSet({
-      sharedLikesCanvasUrl: canvasUrl,
-      sharedLikesFileUuid: fileUuid,
-      sharedLikesOwnerName: ownerName,
-      sharedLikesColor: color
-    });
-    setSharedStatus(
-      created ? `已在共享画布创建用户：${ownerName}` : `共享画布里已经有用户：${ownerName}`,
-      "success"
-    );
-    await refreshSharedUserState();
-    await refreshSharedUsers({ silent: true });
-  } catch (error) {
-    setSharedStatus(error.message || String(error), "error");
-    createSharedUserButton.disabled = false;
-    createSharedUserButton.textContent = "创建用户";
-  } finally {
-    setCreateUserBusy(false);
-  }
-}
-
-async function createSharedUserNode(fileUuid, ownerName, color, retryCount = 1) {
+async function saveSharedUserNode(fileUuid, ownerName, color, useSelectedColor, retryCount = 1) {
   const canvas = await fetchSharedCanvas(fileUuid);
-  if (findSharedLikesOwnerNode(canvas.nodes ?? [], ownerName)) return false;
+  const nodes = canvas.nodes ?? [];
+  const existing = findSharedLikesOwnerNode(nodes, ownerName);
+  const parsed = existing && parseSharedLikeText(getRawNodeText(existing));
+  if (parsed && (!useSelectedColor || parsed.color === color)) return parsed.color;
 
-  const node = buildSharedUserNode(canvas.nodes ?? [], ownerName, color);
   const result = await apiPost("/canvas/node/batch", {
     fileUuid,
     baseRevision: canvas.revision,
-    create: [node],
-    update: [],
+    create: existing ? [] : [buildSharedUserNode(nodes, ownerName, color)],
+    update: existing ? [{
+      uuid: existing.uuid,
+      metaData: existing.metaData || "{}",
+      nodeText: buildSharedLikeText(ownerName, parsed?.items || [], color, parsed?.settings || {})
+    }] : [],
     delete: []
   });
 
   if (!result.success) {
     if (result.errCode === CANVAS_REVISION_CONFLICT && retryCount > 0) {
-      return createSharedUserNode(fileUuid, ownerName, color, retryCount - 1);
+      return saveSharedUserNode(fileUuid, ownerName, color, useSelectedColor, retryCount - 1);
     }
-    throw new Error(result.errMessage || result.errCode || "创建共享用户失败。");
+    throw new Error(result.errMessage || result.errCode || "保存共享成员失败。");
   }
-
-  return true;
+  return color;
 }
 
 function buildSharedUserNode(nodes, ownerName, color) {
@@ -383,61 +495,29 @@ function buildSharedUserNode(nodes, ownerName, color) {
   };
 }
 
-function scheduleSharedUserStateRefresh() {
-  window.clearTimeout(userStateTimer);
-  userStateTimer = window.setTimeout(refreshSharedUserState, 450);
-}
-
-async function refreshSharedUserState() {
-  const fileUuid = extractFileUuid(sharedLikesCanvasUrl.value.trim());
-  const ownerName = sharedLikesOwnerName.value.trim();
-  sharedLikesColor.value = normalizeColor(sharedLikesColor.value);
-  sharedLikesColorText.textContent = sharedLikesColor.value;
-
-  if (!fileUuid || !ownerName) {
-    createSharedUserButton.disabled = true;
-    createSharedUserButton.textContent = "创建用户";
-    return;
-  }
-
-  setCreateUserBusy(true, "检查中...");
-  try {
-    const canvas = await fetchSharedCanvas(fileUuid);
-    const users = getSharedUserSummaries(canvas.nodes ?? []);
-    const existingUser = users.find((user) => user.ownerName === ownerName);
-    const exists = Boolean(existingUser);
-    createSharedUserButton.disabled = exists;
-    createSharedUserButton.textContent = exists ? "使用已有用户" : "创建用户";
-    if (exists) {
-      const inheritedColor = normalizeColor(existingUser.color);
-      sharedLikesColor.value = inheritedColor;
-      sharedLikesColorText.textContent = inheritedColor;
-      setSharedStatus(
-        `共享画布里已有用户：${ownerName}，会继承 ${existingUser.itemCount} 个收藏和颜色 ${inheritedColor}。`,
-        "success"
-      );
-    } else {
-      setSharedStatus("这个名字还没有创建，可以点击创建用户。", "");
+function updateUsernameLookup() {
+  const username = sharedLikesOwnerName.value.trim();
+  const savedColor = knownSharedUsers?.get(username);
+  const notFound = Boolean(username && knownSharedUsers && !savedColor);
+  if (colorEditedFor !== username) {
+    colorEditedFor = null;
+    if (knownSharedUsers) {
+      const project = getSelectedSharedProject();
+      sharedLikesColor.value = savedColor || normalizeColor(username === project?.ownerName ? project.color : "");
     }
-    renderSharedUsers(users);
-  } catch (error) {
-    createSharedUserButton.disabled = true;
-    createSharedUserButton.textContent = "创建用户";
-    setSharedStatus(error.message || String(error), "error");
   }
-}
-
-function setCreateUserBusy(busy, text = "") {
-  if (text) createSharedUserButton.textContent = text;
-  createSharedUserButton.disabled = busy || createSharedUserButton.textContent === "使用已有用户";
+  usernameLookupStatus.textContent = notFound ? "未找到该成员，点击「保存用户名」创建。" : "";
+  usernameLookupStatus.hidden = !notFound;
+  if (notFound) sharedLikesOwnerName.setAttribute("aria-invalid", "true");
+  else sharedLikesOwnerName.removeAttribute("aria-invalid");
 }
 
 async function refreshSharedUsers(options = {}) {
   const silent = Boolean(options.silent);
-  const fileUuid = extractFileUuid(sharedLikesCanvasUrl.value.trim());
+  const request = ++sharedUserRequest;
+  const fileUuid = getSelectedSharedProject()?.fileUuid;
   if (!fileUuid) {
-    renderSharedUsers([]);
-    if (!silent) setSharedStatus("请先填写数据库链接。", "error");
+    if (!silent) setSharedStatus("请先连接项目数据库。", "error");
     return;
   }
 
@@ -445,14 +525,23 @@ async function refreshSharedUsers(options = {}) {
   if (!silent) refreshSharedUsersButton.textContent = "刷新中...";
   try {
     const canvas = await fetchSharedCanvas(fileUuid);
-    renderSharedUsers(getSharedUserSummaries(canvas.nodes ?? []));
+    if (request !== sharedUserRequest) return;
+    const users = getSharedUserSummaries(canvas.nodes ?? []);
+    knownSharedUsers = new Map(users.map((user) => [user.ownerName, user.color]));
+    updateUsernameLookup();
+    renderSharedUsers(users);
     if (!silent) setSharedStatus("用户列表已刷新。", "success");
   } catch (error) {
+    if (request !== sharedUserRequest) return;
+    knownSharedUsers = null;
+    updateUsernameLookup();
     renderSharedUsers([]);
     if (!silent) setSharedStatus(error.message || String(error), "error");
   } finally {
-    refreshSharedUsersButton.disabled = false;
-    refreshSharedUsersButton.textContent = "刷新";
+    if (request === sharedUserRequest) {
+      refreshSharedUsersButton.disabled = false;
+      refreshSharedUsersButton.textContent = "刷新成员";
+    }
   }
 }
 
@@ -466,7 +555,7 @@ function renderSharedUsers(users) {
     return;
   }
 
-  const currentOwner = sharedLikesOwnerName.value.trim();
+  const currentOwner = getSelectedSharedProject()?.ownerName || "";
   for (const user of users) {
     const row = document.createElement("div");
     row.className = "shared-user-row";
@@ -507,37 +596,29 @@ function renderSharedUsers(users) {
 }
 
 async function useSharedUser(user) {
-  const canvasUrl = sharedLikesCanvasUrl.value.trim();
-  const fileUuid = extractFileUuid(canvasUrl);
-  if (!fileUuid) {
-    setSharedStatus("请先填写数据库链接。", "error");
-    return;
-  }
-
+  const project = getSelectedSharedProject();
+  if (!project?.fileUuid) return;
   const color = normalizeColor(user.color);
-  sharedLikesOwnerName.value = user.ownerName;
-  sharedLikesColor.value = color;
-  sharedLikesColorText.textContent = color;
-
   try {
-    await storageSyncSet({
-      sharedLikesCanvasUrl: canvasUrl,
-      sharedLikesFileUuid: fileUuid,
-      sharedLikesOwnerName: user.ownerName,
-      sharedLikesColor: color
-    });
+    await saveProjectPreferences(project, { ownerName: user.ownerName, color });
+    if (getSelectedSharedProject()?.id !== project.id) return;
+    sharedLikesOwnerName.value = user.ownerName;
+    colorEditedFor = null;
+    updateUsernameLookup();
+    sharedLikesColor.value = color;
     setSharedStatus(`已切换到用户：${user.ownerName}，继承 ${user.itemCount} 个收藏。`, "success");
-    await refreshSharedUserState();
-    await refreshSharedUpdateDirectoryLabel(fileUuid, user.ownerName);
+    showProjectMembers(false);
+    sharedLikesOwnerName.focus();
   } catch (error) {
-    setSharedStatus(error.message || String(error), "error");
+    if (getSelectedSharedProject()?.id === project.id) setSharedStatus(error.message || String(error), "error");
   }
 }
 
 async function deleteSharedUser(user) {
-  const fileUuid = extractFileUuid(sharedLikesCanvasUrl.value.trim());
+  const project = getSelectedSharedProject();
+  const fileUuid = project?.fileUuid;
   if (!fileUuid) {
-    setSharedStatus("请先填写数据库链接。", "error");
+    setSharedStatus("请先连接项目数据库。", "error");
     return;
   }
   const confirmed = confirm(
@@ -548,30 +629,20 @@ async function deleteSharedUser(user) {
   refreshSharedUsersButton.disabled = true;
   try {
     await deleteSharedUserData(fileUuid, user.ownerName);
+    if (project.ownerName === user.ownerName) {
+      await saveProjectPreferences(project, { ownerName: "", color: DEFAULT_LIKE_COLOR });
+    }
+    if (getSelectedSharedProject()?.id !== project.id) return;
     if (sharedLikesOwnerName.value.trim() === user.ownerName) {
-      await storageSyncSet({
-        sharedLikesOwnerName: "",
-        sharedLikesColor: DEFAULT_LIKE_COLOR
-      });
       sharedLikesOwnerName.value = "";
       sharedLikesColor.value = DEFAULT_LIKE_COLOR;
-      sharedLikesColorText.textContent = DEFAULT_LIKE_COLOR;
     }
     setSharedStatus(`已删除用户：${user.ownerName}`, "success");
     await refreshSharedUsers({ silent: true });
-    await refreshSharedUserState();
   } catch (error) {
     setSharedStatus(error.message || String(error), "error");
   } finally {
     refreshSharedUsersButton.disabled = false;
-  }
-}
-
-function extractFileUuid(value) {
-  try {
-    return new URL(value).searchParams.get("file") || "";
-  } catch {
-    return "";
   }
 }
 
@@ -615,6 +686,7 @@ function parseSharedLikeText(value) {
     return {
       color: normalizeColor(data.color),
       ownerName: String(data.ownerName || "").trim(),
+      projectId: String(data.projectId || "").trim(),
       settings: data.settings && typeof data.settings === "object" ? data.settings : {},
       items: data.items.filter((item) => item && typeof item === "object")
     };
@@ -854,72 +926,6 @@ function removeUserFromSocialData(data, ownerName) {
   };
 }
 
-async function updateSharedUserColor(fileUuid, ownerName, color, retryCount = 1) {
-  const canvas = await fetchSharedCanvas(fileUuid);
-  const ownerNode = findSharedLikesOwnerNode(canvas.nodes ?? [], ownerName);
-  if (!ownerNode) {
-    throw new Error(`共享画布里还没有用户「${ownerName}」，请先点击创建用户。`);
-  }
-
-  const parsed = parseSharedLikeText(getRawNodeText(ownerNode));
-  const result = await apiPost("/canvas/node/batch", {
-    fileUuid,
-    baseRevision: canvas.revision,
-    create: [],
-    update: [
-      {
-        uuid: ownerNode.uuid,
-        metaData: ownerNode.metaData || "{}",
-        nodeText: buildSharedLikeText(ownerName, parsed?.items || [], color, parsed?.settings || {})
-      }
-    ],
-    delete: []
-  });
-
-  if (!result.success) {
-    if (result.errCode === CANVAS_REVISION_CONFLICT && retryCount > 0) {
-      return updateSharedUserColor(fileUuid, ownerName, color, retryCount - 1);
-    }
-    throw new Error(result.errMessage || result.errCode || "同步共享颜色失败。");
-  }
-}
-
-async function updateSharedUserSettings(fileUuid, ownerName, settingsPatch, retryCount = 1) {
-  const canvas = await fetchSharedCanvas(fileUuid);
-  const ownerNode = findSharedLikesOwnerNode(canvas.nodes ?? [], ownerName);
-  if (!ownerNode) return;
-
-  const parsed = parseSharedLikeText(getRawNodeText(ownerNode));
-  const result = await apiPost("/canvas/node/batch", {
-    fileUuid,
-    baseRevision: canvas.revision,
-    create: [],
-    update: [
-      {
-        uuid: ownerNode.uuid,
-        metaData: ownerNode.metaData || "{}",
-        nodeText: buildSharedLikeText(
-          ownerName,
-          parsed?.items || [],
-          parsed?.color || sharedLikesColor.value,
-          {
-            ...(parsed?.settings || {}),
-            ...settingsPatch
-          }
-        )
-      }
-    ],
-    delete: []
-  });
-
-  if (!result.success) {
-    if (result.errCode === CANVAS_REVISION_CONFLICT && retryCount > 0) {
-      return updateSharedUserSettings(fileUuid, ownerName, settingsPatch, retryCount - 1);
-    }
-    throw new Error(result.errMessage || result.errCode || "同步共享设置失败。");
-  }
-}
-
 function parseNodeMetaData(rawNode) {
   try {
     return JSON.parse(rawNode?.metaData || "{}");
@@ -950,10 +956,11 @@ function findSharedLikesOwnerNode(nodes, ownerName) {
   });
   if (marked) return marked;
 
-  const byLabel = textNodes.find((node) => getRawNodeLabel(node) === normalizedOwner);
+  const unmarked = textNodes.filter((node) => !getRawNodeText(node).includes(SHARED_LIKES_MARKER));
+  const byLabel = unmarked.find((node) => getRawNodeLabel(node) === normalizedOwner);
   if (byLabel) return byLabel;
 
-  return textNodes.find((node) => {
+  return unmarked.find((node) => {
     const text = getRawNodeText(node).trim();
     return text === normalizedOwner || text.split(/\r?\n/, 1)[0]?.trim() === normalizedOwner;
   });
@@ -964,9 +971,10 @@ function buildSharedLikeText(ownerName, items, color, settings = {}) {
     ownerName,
     SHARED_LIKES_MARKER,
     JSON.stringify(
-      {
-        version: 1,
-        ownerName,
+        {
+          version: 1,
+          ownerName,
+          projectId: getSelectedSharedProject()?.id || "",
         color: normalizeColor(color),
         settings,
         updatedAt: new Date().toISOString(),
@@ -978,47 +986,42 @@ function buildSharedLikeText(ownerName, items, color, settings = {}) {
   ].join("\n");
 }
 
-async function checkForUpdate(options = {}) {
-  const silent = Boolean(options.silent);
+function setUpdateSummary(version = "") {
+  updateSummary.textContent = version ? `可更新 · ${version}` : `v${chrome.runtime.getManifest().version}`;
+  updateCard.dataset.updateAvailable = String(Boolean(version));
+}
+
+async function checkForUpdate({ silent = false } = {}) {
+  if (checkUpdateButton.disabled) return;
   const updateSourceUrl = githubUpdateUrl.value.trim();
+  pendingUpdatePackage = null;
+  setUpdateSummary();
   if (!updateSourceUrl) {
+    applyUpdateButton.disabled = true;
     if (!silent) setUpdateStatus("请先填写 GitHub 更新源。", "error");
     return;
   }
 
-  setUpdateBusy(true, silent ? "" : "检查中...");
-  pendingUpdatePackage = null;
-  applyUpdateButton.disabled = true;
-
+  setUpdateBusy(true);
+  if (!silent) setUpdateStatus("正在检查更新…", "");
   try {
-    await storageSyncSet({ githubUpdateUrl: updateSourceUrl });
-    const source = await resolveGithubUpdateSource(updateSourceUrl);
-    const latestFiles = await fetchGithubUpdateFiles(source);
-    const latest = parseManifestFromUpdateFiles(latestFiles);
+    if (!silent) await storageSyncSet({ githubUpdateUrl: updateSourceUrl });
+    const source = resolveGithubUpdateSource(updateSourceUrl);
+    const latest = await fetchGithubManifest(source);
     const currentVersion = chrome.runtime.getManifest().version;
     if (!isVersion(latest.version)) {
       throw new Error("GitHub 仓库里的 manifest.json 版本号格式不正确。");
     }
     if (compareVersions(latest.version, currentVersion) <= 0) {
-      if (!silent) {
-        setUpdateStatus(`当前已是最新版本 ${currentVersion}。GitHub 版本：${latest.version}`, "success");
-      }
+      if (!silent) setUpdateStatus(`当前已是最新版本 ${currentVersion}。GitHub 版本：${latest.version}`, "success");
       return;
     }
 
-    pendingUpdatePackage = {
-      files: latestFiles,
-      source,
-      type: "github",
-      version: latest.version
-    };
-    applyUpdateButton.disabled = false;
-    setUpdateStatus(
-      `发现 GitHub 新版本 ${latest.version}，当前 ${currentVersion}。`,
-      "success"
-    );
+    pendingUpdatePackage = { source, version: latest.version };
+    setUpdateSummary(latest.version);
+    setUpdateStatus(`新版本 ${latest.version} 可用，点击「安装更新」开始下载。`, "success");
   } catch (error) {
-    if (!silent) setUpdateStatus(error.message || String(error), "error");
+    setUpdateStatus(error.message || String(error), "error");
   } finally {
     setUpdateBusy(false);
   }
@@ -1070,7 +1073,7 @@ function normalizeGithubUpdateUrl(value) {
     : `https://github.com/${source.owner}/${source.repo}`;
 }
 
-async function resolveGithubUpdateSource(value) {
+function resolveGithubUpdateSource(value) {
   const source = parseGithubUpdateUrl(value);
   if (!source) {
     throw new Error("GitHub 更新源格式不正确，请填写 https://github.com/owner/repo。");
@@ -1079,12 +1082,40 @@ async function resolveGithubUpdateSource(value) {
   return { ...source, branch: source.branch || "main" };
 }
 
+async function fetchGithubManifest(source) {
+  const url = `https://raw.githubusercontent.com/${encodeURIComponent(source.owner)}` +
+    `/${encodeURIComponent(source.repo)}/${encodeGithubPath(source.branch)}/manifest.json`;
+  const response = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error(await githubResponseError(response, "检查 GitHub 更新失败"));
+  return response.json();
+}
+
 async function fetchGithubUpdateFiles(source) {
-  const response = await fetch(githubTarballUrl(source));
+  const response = await fetch(githubTarballUrl(source), { signal: AbortSignal.timeout(120000) });
   if (!response.ok) {
     throw new Error(await githubResponseError(response, "下载 GitHub 更新包失败"));
   }
-  const compressedBytes = new Uint8Array(await response.arrayBuffer());
+  const total = Number(response.headers.get("content-length")) || 0;
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  setUpdateProgress(null, "正在下载更新包…");
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+    const amount = `${(received / 1024).toFixed(0)} KB`;
+    setUpdateProgress(total ? Math.min(99, received / total * 100) : null,
+      `正在下载：${amount}${total ? ` / ${(total / 1024).toFixed(0)} KB` : "（总大小未知）"}，请保持此窗口打开`);
+  }
+  const compressedBytes = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    compressedBytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  setUpdateProgress(null, "下载完成，正在解压并校验更新包…");
   const archiveBytes = await ungzip(compressedBytes);
   return parseGithubTarArchive(archiveBytes);
 }
@@ -1124,24 +1155,31 @@ function githubTarballUrl(source) {
 }
 
 async function applyPendingUpdate() {
+  if (updateDirectoryHandle === undefined) return;
   if (!pendingUpdatePackage) {
     setUpdateStatus("请先检查更新。", "error");
     return;
   }
-  if (!globalThis.showDirectoryPicker) {
-    setUpdateStatus("当前 Chrome 不支持选择文件夹写入，无法安装更新。", "error");
-    return;
-  }
-
   try {
+    setUpdateBusy(true, "正在获取更新目录权限…");
     const directory = await getWritableUpdateDirectory();
+    if (!directory) return;
     setUpdateBusy(true, "安装中...");
 
-    const files = pendingUpdatePackage.files || await fetchGithubUpdateFiles(pendingUpdatePackage.source);
+    const files = await fetchGithubUpdateFiles(pendingUpdatePackage.source);
     validateUpdateFiles(files);
+    const updateManifest = parseManifestFromUpdateFiles(files);
+    if (updateManifest.version !== pendingUpdatePackage.version) {
+      pendingUpdatePackage = null;
+      setUpdateSummary();
+      throw new Error("更新源版本已变化，请重新检查更新。");
+    }
+    if ((updateManifest.key || "") !== (chrome.runtime.getManifest().key || "")) {
+      throw new Error("更新包会改变扩展身份，已停止安装以保留个人设置。");
+    }
     await writeUpdateFiles(directory, files);
 
-    setUpdateStatus(`已安装 ${pendingUpdatePackage.version}，正在重新加载扩展...`, "success");
+    setUpdateProgress(100, `已安装 ${pendingUpdatePackage.version}，正在重新加载扩展…`);
     window.setTimeout(() => chrome.runtime.reload(), 500);
   } catch (error) {
     setUpdateStatus(error.message || String(error), "error");
@@ -1151,23 +1189,9 @@ async function applyPendingUpdate() {
 }
 
 async function chooseUpdateDirectory() {
-  if (!globalThis.showDirectoryPicker) {
-    setUpdateStatus("当前 Chrome 不支持选择文件夹写入，无法记住更新目录。", "error");
-    return;
-  }
-
   try {
-    setUpdateBusy(true, "选择更新目录中...");
-    const directory = await showDirectoryPicker({
-      id: "pixmax-canvas-cloner-extension",
-      mode: "readwrite"
-    });
-    await requestDirectoryPermission(directory);
-    await saveUpdateDirectoryHandle(directory);
-    await storageLocalSet({ [UPDATE_DIRECTORY_LABEL_KEY]: directory.name || "已选择的扩展目录" });
-    await syncUpdateDirectoryNameToCanvas(directory.name || "已选择的扩展目录");
-    refreshUpdateDirectoryStatus(directory.name);
-    setUpdateStatus("已记住更新目录。以后安装更新会直接写入这个目录。", "success");
+    setUpdateBusy(true, "请选择当前扩展所在的文件夹…");
+    if (await pickUpdateDirectory()) setUpdateStatus("已记住本机更新目录。", "success");
   } catch (error) {
     setUpdateStatus(error.message || String(error), "error");
   } finally {
@@ -1175,49 +1199,60 @@ async function chooseUpdateDirectory() {
   }
 }
 
-async function syncUpdateDirectoryNameToCanvas(directoryName) {
-  const fileUuid = extractFileUuid(sharedLikesCanvasUrl.value.trim());
-  const ownerName = sharedLikesOwnerName.value.trim();
-  if (!fileUuid || !ownerName) return;
+async function pickUpdateDirectory() {
+  if (!globalThis.showDirectoryPicker) {
+    throw new Error("当前 Chrome 不支持选择文件夹写入，无法安装更新。");
+  }
+
+  let directory;
   try {
-    await updateSharedUserSettings(fileUuid, ownerName, {
-      updateDirectoryName: String(directoryName || "").trim()
+    directory = await showDirectoryPicker({
+      id: "pixmax-canvas-cloner-extension",
+      mode: "readwrite"
     });
-  } catch {
-    // 本地目录权限已经保存，画布配置同步失败不影响安装更新。
+  } catch (error) {
+    if (error.name !== "AbortError") throw error;
+    document.querySelector("#updateProgress").hidden = true;
+    setUpdateStatus("已取消选择目录。", "");
+    return null;
   }
-}
 
-async function refreshSharedUpdateDirectoryLabel(fileUuid, ownerName) {
-  try {
-    const canvas = await fetchSharedCanvas(fileUuid);
-    const ownerNode = findSharedLikesOwnerNode(canvas.nodes ?? [], ownerName);
-    const parsed = ownerNode ? parseSharedLikeText(getRawNodeText(ownerNode)) : null;
-    const directoryName = String(parsed?.settings?.updateDirectoryName || "").trim();
-    if (directoryName) {
-      updateDirectory.textContent = `画布记录目录：${directoryName}`;
-      updateDirectory.classList.add("success");
-    }
-  } catch {
-    // 这里只是显示提示；实际安装更新使用本机保存的目录权限。
-  }
-}
-
-async function getWritableUpdateDirectory() {
-  const directory = await getUpdateDirectoryHandle();
-  if (!directory) {
-    throw new Error("请先点击「选择/更换更新目录」，选中当前 unpacked 扩展文件夹。");
-  }
   await requestDirectoryPermission(directory);
+  await validateUpdateDirectory(directory);
+  await saveUpdateDirectoryHandle(directory);
+  updateDirectoryHandle = directory;
+  await refreshUpdateDirectoryStatus();
   return directory;
 }
 
+async function getWritableUpdateDirectory() {
+  const directory = updateDirectoryHandle;
+  if (!directory) return pickUpdateDirectory();
+
+  try {
+    await requestDirectoryPermission(directory);
+    await validateUpdateDirectory(directory);
+    return directory;
+  } finally {
+    await refreshUpdateDirectoryStatus();
+  }
+}
+
 async function requestDirectoryPermission(directory) {
-  if (!directory?.queryPermission || !directory?.requestPermission) return;
-  const options = { mode: "readwrite" };
-  if ((await directory.queryPermission(options)) === "granted") return;
-  if ((await directory.requestPermission(options)) !== "granted") {
-    throw new Error("没有获得更新目录的写入权限。");
+  const permission = await directory.requestPermission({ mode: "readwrite" });
+  if (permission !== "granted") throw new Error("没有获得更新目录的写入权限。");
+}
+
+async function validateUpdateDirectory(directory) {
+  let manifest;
+  try {
+    const fileHandle = await directory.getFileHandle("manifest.json");
+    manifest = JSON.parse(await (await fileHandle.getFile()).text());
+  } catch {
+    throw new Error("所选目录中没有可读取的扩展清单。请选择当前扩展所在的文件夹。");
+  }
+  if (manifest.name !== chrome.runtime.getManifest().name) {
+    throw new Error("所选目录不是 PixmaxHub 扩展目录，请重新选择。");
   }
 }
 
@@ -1255,18 +1290,37 @@ async function getUpdateDirectoryHandle() {
   return directory;
 }
 
-function refreshUpdateDirectoryStatus(label = "") {
-  if (label) {
-    updateDirectory.textContent = `已记住目录：${label}`;
-    updateDirectory.classList.add("success");
-    return;
+async function loadUpdateDirectory() {
+  try {
+    updateDirectoryHandle = await getUpdateDirectoryHandle();
+    await refreshUpdateDirectoryStatus();
+  } catch {
+    updateDirectoryHandle = null;
+    updateDirectory.textContent = "无法读取已记住的目录，安装时可重新选择";
+    updateDirectory.title = updateDirectory.textContent;
+  } finally {
+    updateDirectoryButtons();
   }
+}
 
-  chrome.storage.local.get({ [UPDATE_DIRECTORY_LABEL_KEY]: "" }, (values) => {
-    const storedLabel = String(values[UPDATE_DIRECTORY_LABEL_KEY] || "").trim();
-    updateDirectory.textContent = storedLabel ? `已记住目录：${storedLabel}` : "未记住更新目录";
-    updateDirectory.classList.toggle("success", Boolean(storedLabel));
-  });
+async function refreshUpdateDirectoryStatus() {
+  const directory = updateDirectoryHandle;
+  try {
+    if (!directory) {
+      updateDirectory.textContent = "首次安装更新时会请你选择扩展目录";
+      updateDirectory.classList.remove("success");
+    } else {
+      const permission = await directory.queryPermission?.({ mode: "readwrite" });
+      updateDirectory.textContent = permission === "granted"
+        ? `已记住目录：${directory.name}`
+        : `已记住目录：${directory.name}（安装时需授权）`;
+      updateDirectory.classList.toggle("success", permission === "granted");
+    }
+  } catch {
+    updateDirectory.textContent = "无法检查本机更新目录权限";
+    updateDirectory.classList.remove("success");
+  }
+  updateDirectory.title = updateDirectory.textContent;
 }
 
 function isVersion(value) {
@@ -1296,11 +1350,16 @@ function validateUpdateFiles(files) {
 }
 
 async function writeUpdateFiles(directory, files) {
-  for (const [path, bytes] of files) {
+  let completed = 0;
+  const entries = [...files].sort(([a], [b]) => Number(a === "manifest.json") - Number(b === "manifest.json"));
+  for (const [path, bytes] of entries) {
+    setUpdateProgress(completed / files.size * 100, `正在写入 ${completed + 1}/${files.size}：${path}`);
     const handle = await getNestedFileHandle(directory, path);
     const writable = await handle.createWritable();
     await writable.write(bytes);
     await writable.close();
+    completed += 1;
+    setUpdateProgress(completed / files.size * 100, `已写入 ${completed}/${files.size}：${path}`);
   }
 }
 
@@ -1384,15 +1443,34 @@ function isUpdatableRepositoryPath(path) {
   return UPDATE_FILE_EXTENSIONS.has(extension);
 }
 
+function updateDirectoryButtons() {
+  const blocked = checkUpdateButton.disabled || updateDirectoryHandle === undefined;
+  chooseUpdateDirectoryButton.disabled = blocked;
+  applyUpdateButton.disabled = blocked || !pendingUpdatePackage;
+}
+
 function setUpdateBusy(busy, text = "") {
   checkUpdateButton.disabled = busy;
-  applyUpdateButton.disabled = busy || !pendingUpdatePackage;
-  chooseUpdateDirectoryButton.disabled = busy;
-  if (text) updateStatus.textContent = text;
+  updateDirectoryButtons();
+  githubUpdateUrl.disabled = busy;
+  if (text) setUpdateProgress(null, text);
+}
+
+function setUpdateProgress(value, message) {
+  const progress = document.querySelector("#updateProgress");
+  progress.hidden = false;
+  if (value === null) progress.removeAttribute("value");
+  else progress.value = Math.max(0, Math.min(100, value));
+  setUpdateStatus(message, value === 100 ? "success" : "");
 }
 
 function setUpdateStatus(message, state) {
+  if (state === "error" && /timeout|timed out/i.test(message)) {
+    message = "连接或下载超过两分钟，请检查网络后重新检查更新。";
+  }
+  if (state === "error") document.querySelector("#updateProgress").hidden = true;
   updateStatus.textContent = message;
+  updateStatus.title = message;
   updateStatus.classList.toggle("success", state === "success");
   updateStatus.classList.toggle("error", state === "error");
 }
@@ -1400,16 +1478,6 @@ function setUpdateStatus(message, state) {
 function storageSyncSet(values) {
   return new Promise((resolve, reject) => {
     chrome.storage.sync.set(values, () => {
-      const runtimeError = chrome.runtime.lastError;
-      if (runtimeError) reject(new Error(runtimeError.message));
-      else resolve();
-    });
-  });
-}
-
-function storageLocalSet(values) {
-  return new Promise((resolve, reject) => {
-    chrome.storage.local.set(values, () => {
       const runtimeError = chrome.runtime.lastError;
       if (runtimeError) reject(new Error(runtimeError.message));
       else resolve();
@@ -1426,6 +1494,28 @@ function setStatus(message, state) {
   status.textContent = message;
   status.classList.toggle("success", state === "success");
   status.classList.toggle("error", state === "error");
+}
+
+function setTeamProjectLink(project) {
+  if (project?.workspaceId) {
+    teamProjectLink.href = `${API_ORIGIN}/workspace/${encodeURIComponent(project.workspaceId)}`;
+    teamProjectLink.hidden = false;
+  } else {
+    teamProjectLink.hidden = true;
+    teamProjectLink.removeAttribute("href");
+  }
+}
+
+function setDatabaseState(state, label, message = "") {
+  databaseCard.dataset.state = state;
+  databaseState.textContent = label;
+  databaseNotice.textContent = message;
+  databaseNotice.hidden = !message;
+  databaseNotice.classList.toggle("error", state === "error");
+}
+
+function updateMemberSummary(project) {
+  memberSummary.textContent = project?.ownerName || "未设置";
 }
 
 function setSharedStatus(message, state) {
