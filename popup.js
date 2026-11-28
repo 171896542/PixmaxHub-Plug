@@ -133,12 +133,57 @@ function init() {
   applyUpdateButton.addEventListener("click", applyPendingUpdate);
   chooseUpdateDirectoryButton.addEventListener("click", chooseUpdateDirectory);
   openLikesButton.addEventListener("click", openLikesPage);
+  initializeProjectReview().catch(() => {});
   refreshUpdateDirectoryStatus();
 }
 
-function openLikesPage() {
-  const url = chrome.runtime.getURL("likes.html");
-  window.open(url, "_blank", "noopener");
+async function currentPixmaxSource() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tab?.url || "";
+}
+
+async function openLikesPage() {
+  try {
+    const path = PixmaxProjectReview.boardPage(await currentPixmaxSource());
+    await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+  } catch (error) {
+    setSharedStatus(error.message, "error");
+  }
+}
+
+async function initializeProjectReview() {
+  const id = PixmaxProjectReview.workspaceId(await currentPixmaxSource());
+  if (!id) return;
+  const section = document.getElementById("projectReview");
+  const status = document.getElementById("projectReviewStatus");
+  const button = document.getElementById("enableProjectReview");
+  section.hidden = false;
+  status.textContent = "正在查询团队评审…";
+  try {
+    const board = await PixmaxProjectReview.findBoard(id);
+    if (board) {
+      status.textContent = "本项目已启用团队评审。成员可以直接点 Open Likes。";
+      return;
+    }
+    status.textContent = "本项目尚未启用团队评审。";
+    const project = await PixmaxProjectReview.apiPost("/project/get", { uuid: id });
+    if (project?.currentUserProjectRole?.code !== "ADMIN") return;
+    button.hidden = false;
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await PixmaxProjectReview.enableBoard(id);
+        status.textContent = "已创建团队评审画布。现在可以点 Open Likes。";
+        button.hidden = true;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+  } catch (error) {
+    status.textContent = error.message;
+  }
 }
 
 async function loadFolders() {

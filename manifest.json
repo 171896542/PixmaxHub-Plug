@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PixmaxHub Plug",
-  "version": "2.0.35",
+  "version": "2.0.37",
   "description": "Add Pixmax and Jimeng collection helpers, Eagle import, and a shared team review board.",
   "permissions": [
     "storage",
@@ -47,6 +47,7 @@
       ],
       "js": [
         "relay.js",
+        "project-review.js",
         "content.js"
       ],
       "run_at": "document_idle"

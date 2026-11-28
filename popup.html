@@ -19,6 +19,12 @@
       </div>
       <p id="status" class="status">请先打开 Eagle App，再刷新目录。</p>
 
+      <details class="section" id="projectReview" hidden>
+        <summary>当前项目的团队评审</summary>
+        <p id="projectReviewStatus" class="status" aria-live="polite"></p>
+        <button id="enableProjectReview" class="secondary" type="button" hidden>为当前 Pixmax 项目启用评审</button>
+      </details>
+
       <details class="section">
         <summary>用户与共享 Likes</summary>
         <label class="check">
@@ -67,6 +73,7 @@
         <p id="updateStatus" class="status">请填写 GitHub 仓库地址后检查更新。</p>
       </details>
     </main>
+    <script src="project-review.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

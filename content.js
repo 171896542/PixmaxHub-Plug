@@ -65,6 +65,8 @@
     sharedLikesEnabled: true,
     sharedLikesFileUuid: "",
     sharedLikesOwnerName: "",
+    sharedLikesProjects: [],
+    sharedLikesActiveProjectId: "",
     sharedLikesColor: DEFAULT_LIKE_COLOR,
     liveCollabEnabled: true
   };
@@ -942,7 +944,7 @@
     button.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
-      requestExtension("open-review-board", {}, 5000).catch((error) => {
+      requestExtension("open-review-board", { workspace: PixmaxProjectReview.workspaceId(location.href) }, 5000).catch((error) => {
         showToast(error.message || "无法打开 Review Board。", true);
       });
     });
@@ -2409,8 +2411,26 @@
     });
   }
 
-  async function getSharedLikeOptions() {
-    const options = await syncStorageGet(SHARED_OPTIONS_DEFAULTS);
+  let projectReviewLookup;
+
+  async function getSharedLikeOptions({ forWrite = false } = {}) {
+    const workspace = PixmaxProjectReview.workspaceId(location.href);
+    const stored = await syncStorageGet(SHARED_OPTIONS_DEFAULTS);
+    const options = PixmaxProjectReview.legacySettings(stored, workspace, LIKES_STORAGE_KEY);
+    const color = normalizeColor(options.sharedLikesColor);
+    if (workspace) {
+      if (forWrite || projectReviewLookup?.workspace !== workspace
+          || projectReviewLookup?.color !== color || projectReviewLookup.expires <= Date.now()) {
+        const lookup = forWrite ? PixmaxProjectReview.ensureOwner : PixmaxProjectReview.resolve;
+        const promise = lookup(workspace, color);
+        projectReviewLookup = { workspace, color, expires: Date.now() + 5000, promise };
+        promise.catch(() => {
+          if (projectReviewLookup?.promise === promise) projectReviewLookup = undefined;
+        });
+      }
+      const managed = await projectReviewLookup.promise;
+      if (managed) return { ...managed, sourceFileUuid: getCurrentFileUuid() };
+    }
     const fileUuid = String(options.sharedLikesFileUuid || "").trim();
     const ownerName = String(options.sharedLikesOwnerName || "").trim();
     return {
@@ -2418,6 +2438,7 @@
       enabled: Boolean(options.sharedLikesEnabled && fileUuid && ownerName),
       fileUuid,
       ownerName,
+      localStorageKey: options.localStorageKey,
       sourceFileUuid: getCurrentFileUuid()
     };
   }
@@ -4416,9 +4437,9 @@
     }, 300);
   }
 
-  async function getLikedItems() {
-    const result = await storageGet({ [LIKES_STORAGE_KEY]: [] });
-    return Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : [];
+  async function getLikedItems(storageKey) {
+    const result = await storageGet({ [storageKey]: [] });
+    return Array.isArray(result[storageKey]) ? result[storageKey] : [];
   }
 
   async function getVisibleLikedState() {
@@ -4448,7 +4469,7 @@
       };
     }
 
-    const localItems = await getLikedItems();
+    const localItems = await getLikedItems(sharedOptions.localStorageKey);
     return {
       shared: false,
       allItems: localItems,
@@ -4497,8 +4518,8 @@
     }
   }
 
-  async function saveLikedItems(items) {
-    await storageSet({ [LIKES_STORAGE_KEY]: items });
+  async function saveLikedItems(items, storageKey) {
+    await storageSet({ [storageKey]: items });
   }
 
   async function toggleSelectedLike(button) {
@@ -4525,7 +4546,7 @@
       const likeKey = getLikeKey(item);
       if (!likeKey) throw new Error("Selected Pixmax item has no stable Like key.");
 
-      const sharedOptions = await getSharedLikeOptions();
+      const sharedOptions = await getSharedLikeOptions({ forWrite: true });
       if (sharedOptions.enabled) {
         const result = await requestBridge(
           "toggle-shared-like",
@@ -4570,12 +4591,12 @@
         return;
       }
 
-      const likedItems = await getLikedItems();
+      const likedItems = await getLikedItems(sharedOptions.localStorageKey);
       const existingIndex = likedItems.findIndex((likedItem) => getLikeKey(likedItem) === likeKey);
 
       if (existingIndex >= 0) {
         likedItems.splice(existingIndex, 1);
-        await saveLikedItems(likedItems);
+        await saveLikedItems(likedItems, sharedOptions.localStorageKey);
         likedKeys.delete(likeKey);
         ownLikedKeys.delete(likeKey);
         likedColors.delete(likeKey);
@@ -4593,7 +4614,7 @@
           likedAt: new Date().toISOString()
         },
         ...likedItems
-      ]);
+      ], sharedOptions.localStorageKey);
       likedKeys.add(likeKey);
       ownLikedKeys.add(likeKey);
       likedColors.set(likeKey, DEFAULT_LIKE_COLOR);
@@ -5316,6 +5337,9 @@
     focusNodeFromUrl().catch(() => focusNode(getFocusNodeId()));
     globalThis.chrome?.storage?.onChanged?.addListener((changes, areaName) => {
       let videoWatchStateChanged = false;
+      if (areaName === "local" && Object.keys(changes).some((key) => key.startsWith(LIKES_STORAGE_KEY + ":project:"))) {
+        refreshLikedState();
+      }
       if (areaName === "local" && changes[LIKES_STORAGE_KEY]) {
         const items = Array.isArray(changes[LIKES_STORAGE_KEY].newValue)
           ? changes[LIKES_STORAGE_KEY].newValue

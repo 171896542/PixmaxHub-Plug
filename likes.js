@@ -32,6 +32,8 @@ const SHARED_OPTIONS_DEFAULTS = {
   sharedLikesEnabled: false,
   sharedLikesFileUuid: "",
   sharedLikesOwnerName: "",
+  sharedLikesProjects: [],
+  sharedLikesActiveProjectId: "",
   sharedLikesColor: DEFAULT_LIKE_COLOR
 };
 
@@ -56,6 +58,7 @@ let activeOwnerFilter = "";
 let renderedCount = 0;
 let sharedMode = false;
 let sharedOptions = null;
+let localLikesStorageKey = LIKES_STORAGE_KEY;
 let selectedLikeKeys = new Set();
 let promptsVisible = false;
 let multiSelectMode = false;
@@ -112,10 +115,10 @@ function init() {
     });
   }
   chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName === "local" && changes[LIKES_STORAGE_KEY]) {
+    if (areaName === "local" && changes[localLikesStorageKey]) {
       if (sharedMode) return;
       const viewport = captureGridViewport();
-      setActiveItems(changes[LIKES_STORAGE_KEY].newValue || []);
+      setActiveItems(changes[localLikesStorageKey].newValue || []);
       restoreGridViewport(viewport);
     }
     if (
@@ -123,6 +126,8 @@ function init() {
       (changes.sharedLikesEnabled ||
         changes.sharedLikesFileUuid ||
         changes.sharedLikesOwnerName ||
+        changes.sharedLikesProjects ||
+        changes.sharedLikesActiveProjectId ||
         changes.sharedLikesColor)
     ) {
       loadLikes();
@@ -134,8 +139,19 @@ function init() {
 function loadLikes() {
   return new Promise((resolve) => {
     chrome.storage.sync.get(SHARED_OPTIONS_DEFAULTS, async (options) => {
-      sharedOptions = getSharedOptions(options);
-      sharedMode = sharedOptions.enabled;
+      const workspace = new URLSearchParams(location.search).get("workspace") || "";
+      const legacy = PixmaxProjectReview.legacySettings(options, workspace, LIKES_STORAGE_KEY);
+      localLikesStorageKey = legacy.localStorageKey;
+      const legacyOptions = getSharedOptions(legacy);
+      try {
+        sharedOptions = await PixmaxProjectReview.resolve(workspace, legacyOptions.color) || legacyOptions;
+        sharedMode = sharedOptions.enabled;
+      } catch (error) {
+        sharedMode = false;
+        renderError(error.message || String(error));
+        resolve();
+        return;
+      }
 
       if (sharedMode) {
         try {
@@ -151,10 +167,10 @@ function loadLikes() {
         return;
       }
 
-      chrome.storage.local.get({ [LIKES_STORAGE_KEY]: [] }, async (result) => {
+      chrome.storage.local.get({ [localLikesStorageKey]: [] }, async (result) => {
         allSharedItems = [];
         renderOwnerFilters([]);
-        const items = Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : [];
+        const items = Array.isArray(result[localLikesStorageKey]) ? result[localLikesStorageKey] : [];
         if (await enrichItemsWithOriginalAssetInfo(items)) {
           setLocalLikedItems(items).catch(() => {});
         }
@@ -1340,11 +1356,11 @@ function removeLike(item) {
     return;
   }
 
-  chrome.storage.local.get({ [LIKES_STORAGE_KEY]: [] }, (result) => {
+  chrome.storage.local.get({ [localLikesStorageKey]: [] }, (result) => {
     const targetKey = getLikeKey(item);
-    const items = (Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : [])
+    const items = (Array.isArray(result[localLikesStorageKey]) ? result[localLikesStorageKey] : [])
       .filter((likedItem) => getLikeKey(likedItem) !== targetKey);
-    chrome.storage.local.set({ [LIKES_STORAGE_KEY]: items });
+    chrome.storage.local.set({ [localLikesStorageKey]: items });
   });
 }
 
@@ -1356,7 +1372,7 @@ function clearLikes() {
   }
 
   if (!confirm("Clear all Pixmax Likes?")) return;
-  chrome.storage.local.set({ [LIKES_STORAGE_KEY]: [] });
+  chrome.storage.local.set({ [localLikesStorageKey]: [] });
 }
 
 function exportHtml() {
@@ -2750,20 +2766,20 @@ async function updateLocalReviewData(item, mutator) {
 
 function getLocalLikedItems() {
   return new Promise((resolve, reject) => {
-    chrome.storage.local.get({ [LIKES_STORAGE_KEY]: [] }, (result) => {
+    chrome.storage.local.get({ [localLikesStorageKey]: [] }, (result) => {
       const runtimeError = chrome.runtime.lastError;
       if (runtimeError) {
         reject(new Error(runtimeError.message));
         return;
       }
-      resolve(Array.isArray(result[LIKES_STORAGE_KEY]) ? result[LIKES_STORAGE_KEY] : []);
+      resolve(Array.isArray(result[localLikesStorageKey]) ? result[localLikesStorageKey] : []);
     });
   });
 }
 
 function setLocalLikedItems(items) {
   return new Promise((resolve, reject) => {
-    chrome.storage.local.set({ [LIKES_STORAGE_KEY]: items }, () => {
+    chrome.storage.local.set({ [localLikesStorageKey]: items }, () => {
       const runtimeError = chrome.runtime.lastError;
       if (runtimeError) reject(new Error(runtimeError.message));
       else resolve();

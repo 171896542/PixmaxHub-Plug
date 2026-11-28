@@ -10,6 +10,12 @@ Chrome extension that adds helper actions to Pixmax's selected-node toolbar:
 - Review Board: search shared Likes, filter by review status, mark results as Pick/Maybe/Reject, tag results, and keep team comments/likes in the shared canvas.
 - Jimeng actions: place Review Board and **存入 Eagle** side by side in every generated video's native action bar, and preserve referenced images at their original inline `@` positions in the prompt.
 
+## Pixmax project review
+
+In a Pixmax workspace, a project administrator can open the extension popup and choose **当前项目的团队评审 → 为当前 Pixmax 项目启用评审**. The extension creates the **PixmaxHub · 团队评审** canvas in that project. Keep this canvas at the project root with its original name so the extension can discover it.
+
+Anyone with access to the Pixmax project can open a canvas in that project and click **Open Likes**. Member access and writes use the signed-in member's Pixmax permissions. Existing manual shared Likes and local Likes remain available when the current project has no team review canvas.
+
 ## Local Likes
 
 Generated results with Pixmax's native download action get a heart Like button in the selected-node toolbar.
